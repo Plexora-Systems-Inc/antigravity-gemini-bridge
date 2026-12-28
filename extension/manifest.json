@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Antigravity Gemini Bridge",
+  "version": "0.1.0",
+  "description": "Minimal-permission local bridge syncing Gemini web conversations with Google Antigravity.",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*"
+  ],
+  "action": {
+    "default_title": "Antigravity Gemini Bridge"
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAz7K01+gYArDqwVZblBOuRiFAXEfkGWehhNY7zBGDy/sj0zb25a9kMIeQ7KWISfAuwJIIaGez4wKhjFdtWcbStvyw5QsvrJ7qD+a2I/vQsZN56bJ6bWIxxKKtW2uYazJxcUDeOu/9tWwl4k4Y56zW0kF8fxpEjuMqUkfp1GonB7eDgLJbNzt5iqkQUrH6uRUP6v2UfFachRQl3ARtPu8RmmR/+a4ZO0wkqAzFxGeopf2OHe2jEVvf2KakoK2YNvNWMjNgOaP1oWo5z4vfb4DdC4ZyO+LsoynojUq5HKsxBHDBUdXrUlZiExhGv9wtUnITyxXxpQsk1o923ILcYEdoFQIDAQAB",
+  "background": {
+    "service_worker": "background/service_worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "content/selectors.js",
+        "content/md_converter.js",
+        "content/extractor.js",
+        "content/ui_overlay.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

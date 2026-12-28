@@ -1,0 +1,14 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "gemini-bridge",
+  "displayName": "Gemini Bridge",
+  "version": "0.1.0",
+  "description": "Local minimal-permission bridge syncing Gemini web conversations with Antigravity via Native Messaging and stdio MCP.",
+  "author": "antigravity-gemini-bridge contributors",
+  "license": "Apache-2.0",
+  "suggestedPrompts": [
+    "Pull the latest Gemini web conversation context and summarize key decisions",
+    "Search synced Gemini chats for a topic and read only the relevant turns",
+    "Send a concise summary of my local code changes back to the active Gemini chat"
+  ]
+}

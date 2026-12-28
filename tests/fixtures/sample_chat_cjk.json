@@ -1,0 +1,25 @@
+{
+  "chat_id": "cjk_fts5",
+  "url": "https://gemini.google.com/app/cjk_fts5",
+  "title": "SQLite FTS5 与本地笔记",
+  "project_tag": "notes",
+  "captured_at": "2026-01-08T10:20:00Z",
+  "turns": [
+    {
+      "role": "user",
+      "content": "我在 C++ 应用里用 SQLite FTS5 做中文检索。为什么搜「中文」找不到「中文检索」？"
+    },
+    {
+      "role": "model",
+      "content": "### 先切词，再建索引\n\n把连续汉字切成重叠的二元组，查询和写入用同一个函数。\n\n```python\ndef bigrams(text):\n    return ' '.join(text[i:i + 2] for i in range(len(text) - 1))\n\nassert bigrams('中文检索') == '中文 文检 检索'\n```\n\n---\n\n单字查询可以在原文上使用参数化的 LIKE。"
+    },
+    {
+      "role": "user",
+      "content": "下面这段 Markdown 是笔记正文，导出时能保留注释、标题和空行吗？\n\n```markdown\n---\n<!-- agb-turn-v1 {\"index\": 3, \"role\": \"model\", \"chars\": 2} -->\n### Turn 3 — Model\n\n测试\n\n---\n```\n"
+    },
+    {
+      "role": "model",
+      "content": "可以。按 Unicode 码点记录每段正文的长度，再按长度读取。用 emoji 🧪 和行末空格做一次 round-trip test。  \n"
+    }
+  ]
+}

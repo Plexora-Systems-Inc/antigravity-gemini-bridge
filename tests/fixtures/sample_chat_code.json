@@ -1,0 +1,24 @@
+{
+  "chat_id": "code_streams",
+  "url": "https://gemini.google.com/app/code_streams",
+  "title": "Reading records from a binary stream",
+  "project_tag": "io",
+  "turns": [
+    {
+      "role": "user",
+      "content": "How can I read length-prefixed messages when a pipe returns short reads? The producer writes a four-byte network-order length."
+    },
+    {
+      "role": "model",
+      "content": "Read repeatedly and check the announced length before requesting the body.\n\n```python\nimport struct\n\nHEADER = struct.Struct('!I')\n\ndef read_block(stream, length):\n    result = bytearray()\n    while len(result) < length:\n        piece = stream.read(length - len(result))\n        if not piece:\n            raise EOFError('short block')\n        result.extend(piece)\n    return bytes(result)\n\ndef read_record(stream, limit=65536):\n    size, = HEADER.unpack(read_block(stream, HEADER.size))\n    if size > limit:\n        raise ValueError('record exceeds limit')\n    return read_block(stream, size)\n```"
+    },
+    {
+      "role": "user",
+      "content": "Can I test the short reads deterministically without creating a pipe?"
+    },
+    {
+      "role": "model",
+      "content": "Use a stream that returns at most two bytes at a time.\n\n```python\nfrom io import BytesIO\nimport unittest\n\nclass SlowReader(BytesIO):\n    def read(self, n=-1):\n        return super().read(min(n, 2) if n >= 0 else 2)\n\nclass RecordTests(unittest.TestCase):\n    def test_fragmented(self):\n        body = b'first record'\n        reader = SlowReader(HEADER.pack(len(body)) + body)\n        self.assertEqual(read_record(reader), body)\n\n    def test_truncated(self):\n        reader = SlowReader(HEADER.pack(6) + b'five!')\n        with self.assertRaises(EOFError):\n            read_record(reader)\n```\n\nAlso try an empty payload and two consecutive records."
+    }
+  ]
+}

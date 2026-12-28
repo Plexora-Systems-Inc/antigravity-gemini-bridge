@@ -1,0 +1,79 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate & Stage Release Bundles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python -m unittest discover -s tests -v
+      - run: node --test tests/test_extension.js
+      - name: Verify release readiness for tag
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: python scripts/check_release.py --tag "$TAG_NAME"
+      - name: Stage full bundle, extension, plugin, and checksums
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          stage="$(mktemp -d)"
+          bundle_root="$stage/antigravity-gemini-bridge"
+          mkdir -p "$bundle_root"
+          cp -R plugin extension scripts "$bundle_root/"
+          cp LICENSE README.md "$bundle_root/"
+          find "$bundle_root" -name '__pycache__' -type d -exec rm -rf {} +
+          find "$bundle_root" -name '*.py[cod]' -type f -delete
+          find "$bundle_root" -name '.DS_Store' -type f -delete
+          find "$bundle_root" -name 'Thumbs.db' -type f -delete
+          chmod +x "$bundle_root/plugin/server/native_host.py" "$bundle_root/scripts/install.sh"
+
+          full_zip="antigravity-gemini-bridge-${TAG_NAME}.zip"
+          ext_zip="antigravity-gemini-bridge-extension-${TAG_NAME}.zip"
+          plugin_tar="antigravity-gemini-bridge-plugin-${TAG_NAME}.tar.gz"
+          (cd "$stage" && zip -qr "$GITHUB_WORKSPACE/dist/$full_zip" antigravity-gemini-bridge)
+          (cd "$bundle_root/extension" && zip -qr "$GITHUB_WORKSPACE/dist/$ext_zip" .)
+          tar -czf "$GITHUB_WORKSPACE/dist/$plugin_tar" -C "$bundle_root/plugin" .
+          (cd dist && sha256sum "$full_zip" "$ext_zip" "$plugin_tar" > SHA256SUMS.txt)
+          rm -rf "$stage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+
+  publish:
+    name: Publish GitHub Release
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt

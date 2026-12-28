@@ -1,0 +1,123 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-fast:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: '3.10'}
+          - {os: ubuntu-latest, python: '3.13'}
+          - {os: windows-latest, python: '3.13'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python -m unittest discover -s tests -v
+      - run: python scripts/check_release.py
+      - name: Check extension scripts and behavior
+        shell: bash
+        run: |
+          for f in extension/background/*.js extension/content/*.js; do node --check "$f"; done
+          node --test tests/test_extension.js
+      - name: Verify Unix install, upgrade and shared ownership
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          bash -n scripts/install.sh
+          export HOME="$(mktemp -d)"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          ws="$(mktemp -d)"
+          second="$(mktemp -d)"
+          ./scripts/install.sh --dry-run
+          cat scripts/install.sh | (cd /tmp && bash -s -- --dry-run)
+          ./scripts/install.sh --workspace "$ws"
+          ./scripts/install.sh --workspace "$ws" --no-check
+          ./scripts/install.sh --workspace "$second"
+          ./scripts/install.sh --workspace "$ws" --uninstall
+          test ! -e "$ws/.agents/plugins/gemini-bridge"
+          python "$second/.agents/plugins/gemini-bridge/server/cli.py" doctor --json
+          ./scripts/install.sh --workspace "$second" --uninstall
+          test ! -e "$HOME/.gemini/gemini-web-context/runtime"
+          test -f "$HOME/.gemini/gemini-web-context/index.db"
+      - name: Verify Windows launcher and Chrome HKCU registration
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'bridge user'
+          $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+          $ws = Join-Path $env:RUNNER_TEMP 'bridge workspace'
+          $key = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.local.antigravity_gemini_bridge'
+          $hostDir = Join-Path $env:LOCALAPPDATA 'antigravity-gemini-bridge'
+          $launcher = Join-Path $hostDir 'runtime\native_host.bat'
+          $plugin = Join-Path $ws '.agents\plugins\gemini-bridge'
+          pwsh -NoProfile -File scripts/install.ps1 -Workspace $ws -DryRun
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path $launcher) { throw 'Dry run wrote the launcher' }
+          pwsh -NoProfile -File scripts/install.ps1 -Workspace $ws
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path $launcher)) { throw 'Missing launcher' }
+          $manifest = (Get-Item $key).GetValue('')
+          if ($manifest -ne (Join-Path $hostDir 'manifests\chrome\com.local.antigravity_gemini_bridge.json')) {
+            throw 'Unexpected HKCU manifest location'
+          }
+          if ((Get-Content -Raw $manifest | ConvertFrom-Json).path -ne $launcher) { throw 'Wrong launcher' }
+          $python = (Get-Content -Raw "$plugin\mcp_config.json" | ConvertFrom-Json).mcpServers.web.command
+          if (![IO.Path]::IsPathRooted($python) -or !(Test-Path $python)) { throw 'Invalid Python path' }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -Workspace $ws -NoCheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python "$plugin\server\cli.py" doctor --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File scripts/install.ps1 -Workspace $ws -Uninstall
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($item in @($key,$manifest,$launcher,$plugin)) {
+            if (Test-Path $item) { throw "Uninstall left $item" }
+          }
+
+  test-macos-offpeak:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python -m unittest discover -s tests -v
+      - run: python scripts/check_release.py
+      - run: node --test tests/test_extension.js
+      - name: Verify macOS installer lifecycle
+        shell: bash
+        run: |
+          bash -n scripts/install.sh
+          export HOME="$(mktemp -d)"
+          ws="$(mktemp -d)"
+          ./scripts/install.sh --dry-run
+          cat scripts/install.sh | (cd /tmp && bash -s -- --dry-run)
+          ./scripts/install.sh --workspace "$ws"
+          ./scripts/install.sh --workspace "$ws" --no-check
+          python "$ws/.agents/plugins/gemini-bridge/server/cli.py" doctor --json
+          ./scripts/install.sh --workspace "$ws" --uninstall
+          test ! -e "$HOME/.gemini/gemini-web-context/runtime"
+          test ! -e "$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.local.antigravity_gemini_bridge.json"

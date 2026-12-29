@@ -1,6 +1,6 @@
 # Shared State & Hardened Contracts (Single Writer: Coordinator)
 
-Version: `0.2.0` | Host name: `com.local.antigravity_gemini_bridge` | Plugin name: `gemini-bridge` | MCP server key: `web`
+Version: `0.2.1` | Host name: `com.local.antigravity_gemini_bridge` | Plugin name: `gemini-bridge` | MCP server key: `web`
 Data dir env: `AGY_GEMINI_BRIDGE_HOME` (default `~/.gemini/gemini-web-context/`)
 
 ## 1. Identifier & Path Containment
@@ -18,7 +18,7 @@ Data dir env: `AGY_GEMINI_BRIDGE_HOME` (default `~/.gemini/gemini-web-context/`)
 
 ## 3. Native Messaging Protocol (`protocol.py`, `protocol_version: 1`)
 - Framing: native-endian uint32 (`=I`), binary stdio, exact-read loop, flush. Inbound max `16 MiB` (checked before alloc), outbound max `950 KiB`. `publish_to_gemini` brief max `512 KiB` UTF-8.
-- `ping`: `{}` -> `{"ok": true, "protocol_version": 1, "version": "0.2.0", "data_dir": "..."}`
+- `ping`: `{}` -> `{"ok": true, "protocol_version": 1, "version": "0.2.1", "data_dir": "..."}`
 - `upsert_chat`: `{"chat": {chat_id, url, title, project_tag?, captured_at?, turns: [{role: "user"|"model", content}]}, "force_replace"?: bool}` -> `{"ok": true, "status": "created"|"updated"|"unchanged"|"partial_shrink_blocked", "chat_id", "turns_count", "previous_turns_count", "has_outbox", "outbox_brief_id"}`
 - `get_outbox`: `{"chat_id"}` -> `{"ok": true, "exists", "chat_id", "brief_id", "title", "markdown", "created_at"}`
 - `ack_outbox`: `{"chat_id", "brief_id"}` -> `{"ok": true, "status": "acked"|"already_acked", "chat_id", "brief_id"}`
@@ -38,7 +38,7 @@ Data dir env: `AGY_GEMINI_BRIDGE_HOME` (default `~/.gemini/gemini-web-context/`)
 - `--purge-data` requires `--uninstall`, marker present, no symlinks, not root/`$HOME`, no remaining owners; deletes only bridge-owned paths.
 
 ## 6. Extension Contract (`extension/`)
-- `manifest.json`: `version: "0.2.0"`, RSA-2048 public `key` (no private key), derived Chromium ID: `aohghamfgdknnnlcmlbhjkmcbnbnobmc`, real PNG icons 16/48/128, `permissions: ["nativeMessaging"]`, `host_permissions` & `content_scripts[0].matches` = `["https://gemini.google.com/*"]`, `action: {"default_title": "Antigravity Gemini Bridge"}`.
+- `manifest.json`: `version: "0.2.1"`, RSA-2048 public `key` (no private key), derived Chromium ID: `aohghamfgdknnnlcmlbhjkmcbnbnobmc`, real PNG icons 16/48/128, `permissions: ["nativeMessaging"]`, `host_permissions` & `content_scripts[0].matches` = `["https://gemini.google.com/*"]`, `action: {"default_title": "Antigravity Gemini Bridge"}`.
 - `service_worker.js`: validates `sender.id`, `sender.frameId === 0`, origin `https://gemini.google.com`, action allowlist; async `return true`; zero mutable global state.
 
 ## 7. V2 Bidirectional Binding & MCP App Panel

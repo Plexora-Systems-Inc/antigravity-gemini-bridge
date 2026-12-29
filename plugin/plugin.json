@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "gemini-bridge",
   "displayName": "Gemini Bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Local minimal-permission bridge syncing Gemini web conversations with Antigravity via Native Messaging and stdio MCP.",
   "author": "antigravity-gemini-bridge contributors",
   "license": "Apache-2.0",

@@ -182,7 +182,7 @@ test("manifest pins a 2048-bit RSA public key and scopes Chrome permissions to G
   const manifest = JSON.parse(readFileSync(join(extension, "manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, "Antigravity Gemini Bridge");
-  assert.equal(manifest.version, "0.2.0");
+  assert.equal(manifest.version, "0.2.1");
   assert.equal(manifest.description, "Minimal-permission local bridge syncing Gemini web conversations with Google Antigravity.");
   assert.deepEqual(manifest.action, { default_title: manifest.name });
   assert.deepEqual(manifest.background, { service_worker: "background/service_worker.js" });

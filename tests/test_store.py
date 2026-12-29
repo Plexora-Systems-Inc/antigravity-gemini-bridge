@@ -1,10 +1,13 @@
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import io
 import json
 import multiprocessing
 import os
 from pathlib import Path
 import sqlite3
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -36,7 +39,8 @@ class StoreTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
-        env = patch.dict(os.environ, AGY_GEMINI_BRIDGE_HOME=temp.name)
+        env = patch.dict(os.environ, AGY_GEMINI_BRIDGE_HOME=temp.name,
+                         AGY_BRAIN_DIR=str(self.home / "brain"))
         env.start()
         self.addCleanup(env.stop)
         self.store = BridgeStore()
@@ -48,6 +52,182 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(protocol.ProtocolError) as caught:
             func(*args, **kwargs)
         self.assertEqual(caught.exception.code, code)
+
+    def append_step(self, step, text, conv_id="agy"):
+        path = self.home / "brain" / conv_id / ".system_generated/logs/transcript.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(dict(source="USER_EXPLICIT", type="USER_INPUT",
+                                         step_index=step, content=text)) + "\n")
+
+    def test_migration_bind_rebind_and_unbind(self):
+        self.store.upsert_chat(self.chat)
+        with self.store._connect() as db:
+            db.execute("DROP TABLE IF EXISTS bindings")
+        store = BridgeStore()
+        self.assertEqual(store.list_bindings(), [])
+        self.append_step(3, "Old prompt")
+        status = store.bind_chat(self.chat_id, "agy", mark_current_synced=True)
+        self.assertEqual(status["agy_title"], "Old prompt")
+        self.assertEqual(status["gemini_synced_turns"], 4)
+        self.assertEqual(status["agy_badge_count"], 0)
+        self.append_step(9, "New prompt")
+        store.bind_chat(self.chat_id, "agy", "Renamed", auto_watch=False)
+        binding, = store.list_bindings()
+        self.assertEqual(binding["gemini_title"], self.chat["title"])
+        self.assertEqual(binding["gemini_turns"], 4)
+        self.assertEqual(binding["gemini_unsynced_turns"], 0)
+        self.assertEqual(binding["agy_short_title"], "Renamed")
+        self.assertEqual(binding["agy_unsynced_turns"], 1)
+        self.assertFalse(binding["auto_watch"])
+        self.assert_code("auto_watch_not_enabled", store.upsert_chat, self.chat, auto_watch=True)
+        other = store.bind_chat(self.chat_id, "other")
+        self.assertEqual(other["gemini_unsynced_turns"], 4)
+        self.assertEqual(other["agy_latest_step"], -1)
+        self.assertTrue(store.unbind_chat(self.chat_id)["unbound"])
+        self.assertFalse(store.unbind_chat(self.chat_id)["unbound"])
+        self.assertFalse(store.get_sync_status(self.chat_id)["bound"])
+        self.assertEqual(store.list_bindings(), [])
+
+    def test_auto_watch_and_gemini_cursor(self):
+        self.assert_code("invalid_request", self.store.upsert_chat, self.chat, auto_watch=1)
+        self.assert_code("auto_watch_not_enabled", self.store.upsert_chat, self.chat, auto_watch=True)
+        self.store.bind_chat(self.chat_id, "agy")
+        with self.assertRaises(KeyError):
+            self.store.pull_gemini_delta(self.chat_id)
+        for status in ("created", "unchanged"):
+            with patch("plugin.server.store._now", return_value=status):
+                result = self.store.upsert_chat(self.chat, auto_watch=True)
+            self.assertEqual(result["status"], status)
+            state = self.store.get_sync_status(self.chat_id)
+            self.assertEqual(state["web_last_seen_at"], status)
+            self.assertEqual(state["gemini_unsynced_turns"], 4)
+        preview = self.store.pull_gemini_delta(self.chat_id, max_chars=1, mark_synced=False)
+        self.assertEqual(preview["gemini_unsynced_turns"], 4)
+        self.assertIn("untrusted", preview["markdown"].lower())
+        self.assertTrue(preview["truncated"])
+        self.assertLessEqual(len(preview["markdown"]), 500)
+        delta = self.store.pull_gemini_delta(self.chat_id)
+        self.assertEqual(delta["delta_turns"], 4)
+        self.assertIn(self.chat["turns"][0]["content"], delta["markdown"])
+        self.assertEqual(self.store.get_sync_status(self.chat_id)["gemini_unsynced_turns"], 0)
+        self.chat["turns"].append(dict(role="user", content="Added later"))
+        self.store.upsert_chat(self.chat, auto_watch=True)
+        delta = self.store.pull_gemini_delta(self.chat_id)
+        self.assertEqual((delta["start_turn"], delta["end_turn"]), (4, 5))
+        self.assertIn("Added later", delta["markdown"])
+        self.assertNotIn(self.chat["turns"][0]["content"], delta["markdown"])
+        self.assertEqual(self.store.pull_gemini_delta(self.chat_id)["delta_turns"], 0)
+        self.store.unbind_chat(self.chat_id)
+        self.assertEqual(self.store.pull_gemini_delta(self.chat_id)["gemini_unsynced_turns"], 5)
+
+    def test_sync_priority_ack_and_conflict(self):
+        cid = self.chat_id
+        self.store.bind_chat(cid, "agy")
+        self.store.upsert_chat(self.chat)
+        first = self.store.publish_outbox(cid, "Brief", "Summary")["brief_id"]
+        self.assertEqual(self.store.get_sync_status(cid)["agy_badge_count"], 1)
+        self.append_step(2, "One")
+        self.append_step(5, "Two")
+        state = self.store.get_sync_status(cid)
+        self.assertEqual((state["agy_badge_count"], state["gemini_unsynced_turns"]), (2, 4))
+        delta = self.store.pull_agy_delta(cid)
+        self.assertEqual((delta["source"], delta["markdown"]), ("outbox", "Summary"))
+        self.assertEqual((delta["to_step"], delta["turns_count"]), (5, 2))
+        new = self.store.publish_outbox(cid, "Next", "Replace", overwrite=True)["brief_id"]
+        self.assert_code("brief_id_mismatch", self.store.ack_agy_sync, cid, 5, first)
+        self.assertEqual(self.store.get_sync_status(cid)["agy_unsynced_turns"], 2)
+        self.assertEqual(self.store.get_outbox(cid)["brief_id"], new)
+        for step in (5, 2):
+            ack = self.store.ack_agy_sync(cid, step, new)
+            self.assertEqual(ack["last_synced_agy_step"], 5)
+        self.assertEqual(self.store.get_sync_status(cid)["agy_badge_count"], 0)
+        self.assertFalse(self.store.pull_agy_delta(cid)["has_delta"])
+        self.append_step(8, "Three")
+        delta = self.store.pull_agy_delta(cid)
+        self.assertEqual(delta["source"], "transcript")
+        self.assertIn("Three", delta["markdown"])
+        self.assertNotIn("Two", delta["markdown"])
+        self.assert_code("invalid_request", self.store.ack_agy_sync, cid, True)
+        self.store.ack_agy_sync(cid, delta["to_step"])
+        self.assertEqual(self.store.get_sync_status(cid)["agy_badge_count"], 0)
+
+    def test_unbound_outbox_and_empty_delta(self):
+        cid = self.chat_id
+        empty = self.store.pull_agy_delta(cid)
+        self.assertFalse(empty["has_delta"])
+        self.assertIsNone(empty["agy_conv_id"])
+        self.assertEqual(empty["to_step"], -1)
+        brief = self.store.publish_outbox(cid, "Brief", "Body")
+        status = self.store.get_sync_status(cid)
+        self.assertFalse(status["bound"])
+        self.assertEqual(status["agy_badge_count"], 1)
+        delta = self.store.pull_agy_delta(cid)
+        self.assertEqual(delta["agy_title"], "Brief")
+        self.assertEqual(delta["brief_id"], brief["brief_id"])
+        self.store.ack_agy_sync(cid, -1, delta["brief_id"])
+        self.assertEqual(self.store.pull_agy_delta(cid), empty)
+
+    def test_sent_brief_cannot_advance_sync_over_a_new_pending_brief(self):
+        cid = self.chat_id
+        self.store.bind_chat(cid, "agy")
+        old = self.store.publish_outbox(cid, "first", "old")["brief_id"]
+        self.store.ack_outbox(cid, old)
+        self.append_step(2, "unsynced")
+        new = self.store.publish_outbox(cid, "second", "keep")["brief_id"]
+        self.assert_code("brief_id_mismatch", self.store.ack_agy_sync, cid, 2, old)
+        state = self.store.get_sync_status(cid)
+        self.assertEqual(state["agy_unsynced_turns"], 1)
+        self.assertEqual(state["outbox_brief_id"], new)
+
+    def test_transcript_frame_budget_after_json_escaping(self):
+        self.store.bind_chat(self.chat_id, "agy")
+        self.append_step(10, "start" + "\x01" * protocol.MAX_BRIEF_BYTES + "end")
+        delta = self.store.pull_agy_delta(self.chat_id)
+        self.assertTrue(delta["truncated"])
+        self.assertEqual(delta["turns_count"], 1)
+        self.assertIn("[truncated]", delta["markdown"])
+        self.assertLessEqual(len(protocol.encode_frame(delta)), protocol.MAX_OUTBOUND_BYTES)
+
+    def test_oversized_first_prompt_does_not_block_status_or_delta(self):
+        self.append_step(0, "🧪" * 250000)
+        status = self.store.bind_chat(self.chat_id, "agy")
+        self.assertLessEqual(len(protocol.encode_frame(status)), protocol.MAX_OUTBOUND_BYTES)
+        self.append_step(1, "new")
+        delta = self.store.pull_agy_delta(self.chat_id)
+        self.assertIn("new", delta["markdown"])
+        self.assertLessEqual(len(protocol.encode_frame(delta)), protocol.MAX_OUTBOUND_BYTES)
+
+    def test_bound_brief_must_fit_sync_envelope_before_overwrite(self):
+        self.store.bind_chat(self.chat_id, "agy", "🧪" * 200)
+        self.store.publish_outbox(self.chat_id, "original", "keep")
+        body = "\n" * ((protocol.MAX_OUTBOUND_BYTES - 500) // 2)
+        self.assert_code("message_too_large", self.store.publish_outbox,
+                         self.chat_id, "large", body, overwrite=True)
+        self.assertEqual(self.store.pull_agy_delta(self.chat_id)["markdown"], "keep")
+
+    def test_isolated_native_sync(self):
+        # Reproduce the four files copied by register_native_host.py.
+        runtime = self.home / "runtime"
+        runtime.mkdir()
+        for name in ("__init__.py", "protocol.py", "store.py", "native_host.py"):
+            (runtime / name).write_bytes((Path(protocol.__file__).parent / name).read_bytes())
+
+        def send(**request):
+            reply = subprocess.run([sys.executable, "-I", "-B", runtime / "native_host.py"],
+                                   input=protocol.encode_frame(request), capture_output=True,
+                                   timeout=10, check=True)
+            return protocol.read_message(io.BytesIO(reply.stdout))
+
+        rejected = send(action="upsert_chat", chat=self.chat, auto_watch=True)
+        self.assertEqual(rejected["error"]["code"], "auto_watch_not_enabled")
+        self.store.bind_chat(self.chat_id, "agy")
+        self.append_step(1, "Hello")
+        self.assertTrue(send(action="get_sync_status", chat_id=self.chat_id)["web_last_seen_at"])
+        self.assertIn("Hello", send(action="pull_agy_delta", chat_id=self.chat_id)["markdown"])
+        ack = send(action="ack_agy_sync", chat_id=self.chat_id, to_step=1)
+        self.assertEqual(ack["last_synced_agy_step"], 1)
+        self.assertEqual(self.store.get_sync_status(self.chat_id)["agy_badge_count"], 0)
 
     def test_marker_and_modes(self):
         marker = self.home / DATA_MARKER_NAME

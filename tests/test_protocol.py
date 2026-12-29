@@ -108,6 +108,10 @@ class ProtocolTests(unittest.TestCase):
                 "title": "标题", "turns": [{"role": "user", "content": "hello"}]}
         req = {"action": "upsert_chat", "chat": chat}
         self.assertFalse(p.validate_request(req)["force_replace"])
+        self.assertFalse(p.validate_request(req)["auto_watch"])
+        self.assertTrue(p.validate_request(dict(req, auto_watch=True))["auto_watch"])
+        for value in (None, 1, "true"):
+            self.assert_code("invalid_request", p.validate_request, dict(req, auto_watch=value))
         self.assertEqual(p.validate_request({"action": "ping"})["protocol_version"], 1)
         bad = [None, {}, {"action": []}, {"action": "delete"},
                {"action": "get_outbox"}, {"action": "ack_outbox", "chat_id": "x"},
@@ -123,6 +127,21 @@ class ProtocolTests(unittest.TestCase):
         for msg in bad:
             with self.subTest(msg=msg), self.assertRaises(p.ProtocolError):
                 p.validate_request(msg)
+
+    def test_sync_requests(self):
+        for action in ("get_sync_status", "pull_agy_delta", "ack_agy_sync"):
+            req = dict(action=action, chat_id="abc", to_step=-1)
+            self.assertEqual(p.validate_request(req)["chat_id"], "abc")
+            self.assert_code("invalid_id", p.validate_request, dict(req, chat_id="../x"))
+        ack = {"action": "ack_agy_sync", "chat_id": "abc"}
+        self.assert_code("invalid_request", p.validate_request, ack)
+        for step in (True, None, -2, 0.0, "2"):
+            self.assert_code("invalid_request", p.validate_request, dict(ack, to_step=step))
+        for brief in (None, "brief_1"):
+            validated = p.validate_request(dict(ack, to_step=0, brief_id=brief))
+            self.assertEqual(validated["to_step"], 0)
+            self.assertEqual(validated.get("brief_id"), brief)
+        self.assert_code("invalid_id", p.validate_request, dict(ack, to_step=0, brief_id=""))
 
     def test_logging_and_home(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGY_GEMINI_BRIDGE_HOME=tmp):

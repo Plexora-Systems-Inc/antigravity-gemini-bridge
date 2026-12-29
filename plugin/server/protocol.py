@@ -170,6 +170,12 @@ def validate_chat(chat: dict) -> dict:
     return normalized
 
 
+def validate_sync_step(value: int) -> int:
+    if type(value) is not int or value < -1:
+        raise ProtocolError("invalid_request", "to_step must be an integer >= -1")
+    return value
+
+
 def validate_request(msg: dict) -> dict:
     if not isinstance(msg, dict):
         raise ProtocolError("invalid_request", "Expected a request object")
@@ -177,17 +183,24 @@ def validate_request(msg: dict) -> dict:
     if type(version) is not int or version != PROTOCOL_VERSION:
         raise ProtocolError("unsupported_version", "Unsupported protocol version")
     action = msg.get("action")
-    if action not in ("ping", "upsert_chat", "get_outbox", "ack_outbox"):
+    if action not in ("ping", "upsert_chat", "get_outbox", "ack_outbox",
+                      "get_sync_status", "pull_agy_delta", "ack_agy_sync"):
         raise ProtocolError("invalid_action", "Unknown action")
     result = {"action": action, "protocol_version": version}
     if action == "upsert_chat":
         force = msg.get("force_replace", False)
         if not isinstance(force, bool):
             raise ProtocolError("invalid_request", "force_replace must be boolean")
-        result.update(chat=validate_chat(msg.get("chat")), force_replace=force)
-    elif action in ("get_outbox", "ack_outbox"):
+        auto_watch = msg.get("auto_watch", False)
+        if not isinstance(auto_watch, bool):
+            raise ProtocolError("invalid_request", "auto_watch must be boolean")
+        result.update(chat=validate_chat(msg.get("chat")), force_replace=force,
+                      auto_watch=auto_watch)
+    elif action != "ping":
         result["chat_id"] = validate_identifier(msg.get("chat_id"), "chat_id")
-        if action == "ack_outbox":
+        if action == "ack_agy_sync":
+            result["to_step"] = validate_sync_step(msg.get("to_step"))
+        if action == "ack_outbox" or (action == "ack_agy_sync" and msg.get("brief_id") is not None):
             result["brief_id"] = validate_identifier(msg.get("brief_id"), "brief_id")
     return result
 

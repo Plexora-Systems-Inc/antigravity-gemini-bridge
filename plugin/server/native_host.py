@@ -21,12 +21,19 @@ def dispatch(req, data_dir):
                 "version": __version__, "data_dir": str(data_dir)}
     store = BridgeStore(data_dir)
     if action == "upsert_chat":
-        result = store.upsert_chat(req["chat"], force_replace=req.get("force_replace", False))
+        result = store.upsert_chat(req["chat"], force_replace=req.get("force_replace", False),
+                                   auto_watch=req.get("auto_watch", False))
         fields = ("status", "chat_id", "turns_count", "previous_turns_count",
                   "has_outbox", "outbox_brief_id")
         return {"ok": True, **{key: result[key] for key in fields}}
     if action == "get_outbox":
         return store.get_outbox(req["chat_id"])
+    if action == "get_sync_status":
+        return store.get_sync_status(req["chat_id"], touch_web_seen=True)
+    if action == "pull_agy_delta":
+        return store.pull_agy_delta(req["chat_id"])
+    if action == "ack_agy_sync":
+        return store.ack_agy_sync(req["chat_id"], req["to_step"], req.get("brief_id"))
     return store.ack_outbox(req["chat_id"], req["brief_id"])
 
 

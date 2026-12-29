@@ -86,7 +86,7 @@ pre { white-space: pre-wrap; max-height: 220px; overflow: auto; background: var(
   <header class="row between">
     <div class="row">
       <h1>Gemini Bridge</h1>
-      <span class="pill" id="version">v0.1.0</span>
+      <span class="pill" id="version">v0.2.0</span>
       <span class="pill teal">0 tokens refresh</span>
     </div>
     <div class="row">
@@ -453,7 +453,7 @@ pre { white-space: pre-wrap; max-height: 220px; overflow: auto; background: var(
 
   request("ui/initialize", {
     protocolVersion: "2026-01-26",
-    appInfo: {name: "Gemini Bridge", version: "0.1.0"},
+    appInfo: {name: "Gemini Bridge", version: "0.2.0"},
     appCapabilities: {}
   }).then(result => {
     hostCapabilities = result.hostCapabilities || {};

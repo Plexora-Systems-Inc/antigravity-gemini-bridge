@@ -29,7 +29,7 @@ Automatically downloads the latest GitHub Release bundle (`antigravity-gemini-br
 curl -fsSL https://raw.githubusercontent.com/Plexora-Systems-Inc/antigravity-gemini-bridge/main/scripts/install.sh | bash
 
 # Install into a workspace, pick a browser, or pin a release tag
-curl -fsSL https://raw.githubusercontent.com/Plexora-Systems-Inc/antigravity-gemini-bridge/main/scripts/install.sh | bash -s -- --workspace "/path/to/project" --browser chrome --version v0.1.0
+curl -fsSL https://raw.githubusercontent.com/Plexora-Systems-Inc/antigravity-gemini-bridge/main/scripts/install.sh | bash -s -- --workspace "/path/to/project" --browser chrome --version v0.2.0
 
 # Preview without downloading or modifying disk
 curl -fsSL https://raw.githubusercontent.com/Plexora-Systems-Inc/antigravity-gemini-bridge/main/scripts/install.sh | bash -s -- --dry-run
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/Plexora-Systems-Inc/antigravity-gem
 irm https://raw.githubusercontent.com/Plexora-Systems-Inc/antigravity-gemini-bridge/main/scripts/install.ps1 | iex
 
 # Install into a workspace, pick a browser, or pin a release tag
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Plexora-Systems-Inc/antigravity-gemini-bridge/main/scripts/install.ps1))) -Workspace "C:\work\project" -Browser chrome -Version v0.1.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Plexora-Systems-Inc/antigravity-gemini-bridge/main/scripts/install.ps1))) -Workspace "C:\work\project" -Browser chrome -Version v0.2.0
 
 # Preview without downloading or modifying disk
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Plexora-Systems-Inc/antigravity-gemini-bridge/main/scripts/install.ps1))) -DryRun
@@ -131,7 +131,7 @@ Use Node.js 22 for the extension tests. Run from the repository root.
 python3 -m unittest discover -s tests -v
 for f in extension/background/*.js extension/content/*.js; do node --check "$f"; done
 node --test tests/test_extension.js
-python3 scripts/check_release.py --tag v0.1.0
+python3 scripts/check_release.py --tag v0.2.0
 bash -n scripts/install.sh
 agy plugin validate plugin --strict --json
 ```

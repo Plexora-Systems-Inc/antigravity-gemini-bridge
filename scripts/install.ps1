@@ -29,7 +29,7 @@ if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') {
     throw "Invalid -Repo format '$Repo' (expected <owner/repo>)."
 }
 if ($Version -and ($Version -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([.-][0-9A-Za-z.-]+)?$')) {
-    throw "Invalid -Version tag '$Version' (expected e.g. v0.1.0)."
+    throw "Invalid -Version tag '$Version' (expected e.g. v0.2.0)."
 }
 if ($PurgeData -and -not $Uninstall) { throw '-PurgeData requires -Uninstall' }
 if ($PatchGlobalMcp -and $Workspace) { throw '-PatchGlobalMcp is only supported with -Global' }

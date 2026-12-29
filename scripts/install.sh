@@ -20,7 +20,7 @@ Options:
   --browser <NAME>        Browser target: chrome (default), chromium, brave, edge, all
   --ext-id <ID>           Override pinned 32-char extension ID ([a-p]{32})
   --repo <owner/repo>     GitHub repo for remote install (default: $DEFAULT_REPO)
-  --version <tag>         Release tag to download (e.g. v0.1.0; default: latest release,
+  --version <tag>         Release tag to download (e.g. v0.2.0; default: latest release,
                           falling back to main branch archive if no release exists yet)
   --patch-global-mcp      Opt-in compatibility patch for ~/.gemini/config/mcp_config.json (--global only)
   --no-check              Skip post-install diagnostic card

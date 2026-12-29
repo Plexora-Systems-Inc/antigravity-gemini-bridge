@@ -48,7 +48,7 @@ class NativeHostTests(Sandbox):
     def test_framed_round_trip(self):
         ping = protocol.encode_frame({"action": "ping"})
         self.assertEqual(self.host(ping + ping), {"ok": True, "protocol_version": 1,
-                                                 "version": "0.1.0", "data_dir": str(self.data)})
+                                                 "version": "0.2.0", "data_dir": str(self.data)})
         chat = {"chat_id": "abc", "url": "https://gemini.google.com/app/abc", "title": "Test",
                 "turns": [{"role": "user", "content": "秘密 chat body"}]}
         self.assertEqual(self.host({"action": "upsert_chat", "chat": chat}),
@@ -239,7 +239,7 @@ class Checkout(Sandbox):
             shutil.copytree(ROOT / name, self.repo / name, ignore=shutil.ignore_patterns("__pycache__"))
         # Keep the integration fixture runnable in the installer-only worktree.
         self.files = {
-            "plugin/plugin.json": '{"name":"gemini-bridge","version":"0.1.0"}',
+            "plugin/plugin.json": '{"name":"gemini-bridge","version":"0.2.0"}',
             "plugin/mcp_config.json": '{"mcpServers":{"web":{"command":"python3","args":["server/mcp_server.py"]}}}',
             "plugin/server/mcp_server.py": 'TOOLS = [{"name":"list_gemini_chats"}, {"name":"publish_to_gemini"}]',
             "plugin/skills/pull-gemini/SKILL.md": "Pull",
@@ -258,12 +258,12 @@ class InstallerTests(Checkout):
         self.run_cmd(installer, "--dry-run", "--workspace", self.root / "workspace")
         self.run_cmd(installer, "--purge-data", success=False)
         self.run_cmd(installer, "--dry-run", "--repo", "bad repo", success=False)
-        self.run_cmd(installer, "--dry-run", "--version", "0.1.0", success=False)
+        self.run_cmd(installer, "--dry-run", "--version", "0.2.0", success=False)
         self.run_cmd(installer, "--dry-run", "--ext-id", "not-valid", success=False)
         out = self.run_cmd("bash", "-s", "--", "--dry-run", "--repo", "example/bridge",
-                           "--version", "v0.1.0", stdin=installer.read_bytes(), cwd="/tmp").decode("utf-8")
+                           "--version", "v0.2.0", stdin=installer.read_bytes(), cwd="/tmp").decode("utf-8")
         self.assertIn("Mode: remote bootstrap", out)
-        self.assertIn("antigravity-gemini-bridge-v0.1.0.zip", out)
+        self.assertIn("antigravity-gemini-bridge-v0.2.0.zip", out)
         self.assertIn("Extension target:", out)
         self.assertFalse(self.home.exists())
 
@@ -276,7 +276,7 @@ class InstallerTests(Checkout):
         # invalid bundle & traversal patterns with a temp zip against the exact helper code.
         extract_code = script.split("safe_extract_bundle() {")[1].split("<<'PY'\n")[1].split("\nPY")[0]
         sha_code = script.split("verify_sha256() {")[1].split("<<'PY'\n")[1].split("\nPY")[0]
-        good_zip = self.root / "antigravity-gemini-bridge-v0.1.0.zip"
+        good_zip = self.root / "antigravity-gemini-bridge-v0.2.0.zip"
         with zipfile.ZipFile(good_zip, "w") as zf:
             zf.writestr("antigravity-gemini-bridge/plugin/plugin.json", '{"name":"gemini-bridge"}')
             zf.writestr("antigravity-gemini-bridge/scripts/register_native_host.py", "# stub")
@@ -373,14 +373,14 @@ class ReleaseTests(Checkout):
         missing = [name for name in self.files if not (ROOT / name).is_file()]
         if missing:
             self.skipTest("Partial worktree missing " + ", ".join(missing))
-        self.run_cmd(sys.executable, ROOT / "scripts/check_release.py", "--tag", "v0.1.0")
+        self.run_cmd(sys.executable, ROOT / "scripts/check_release.py", "--tag", "v0.2.0")
 
     def test_complete_checkout_and_bad_tags(self):
         from scripts.check_release import check_release
-        self.run_cmd(sys.executable, self.repo / "scripts/check_release.py", "--tag", "v0.1.0")
+        self.run_cmd(sys.executable, self.repo / "scripts/check_release.py", "--tag", "v0.2.0")
         check_release(self.repo)
-        check_release(self.repo, "v0.1.0")
-        for tag in ("0.1.0", "v0.1.1", "v0.1.0-rc1", "v0.1.0\n"):
+        check_release(self.repo, "v0.2.0")
+        for tag in ("0.2.0", "v0.2.1", "v0.2.0-rc1", "v0.2.0\n"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 check_release(self.repo, tag)
 

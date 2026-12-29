@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Antigravity Gemini Bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Minimal-permission local bridge syncing Gemini web conversations with Google Antigravity.",
   "permissions": [
     "nativeMessaging"

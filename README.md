@@ -92,7 +92,11 @@ Choose `chrome` (default), `chromium`, `brave`, `edge`, or `all` with `--browser
    Keeping this managed path ensures upgrades do not break the loaded extension.
 2. Verify the pinned ID is `aohghamfgdknnnlcmlbhjkmcbnbnobmc`. The installer derives it from the public key. Use `--ext-id` / `-ExtId` only for a trusted build with a different ID.
 3. Restart Antigravity and reload your Gemini tab. Open a saved conversation, wait for the reply to finish, then click **Sync**. A shorter capture is blocked by default. Use **Force Replace** only if you intend to replace the longer record.
-4. Ask Antigravity to list or search Gemini chats, pull turns, or publish a brief to a chat ID. In the matching tab, choose **Inject Update**. Review the draft and send it yourself. Acknowledgment records only insertion into the composer.
+4. Open the **Gemini Bridge** side-pane panel in Antigravity (side pane `+` menu → **Gemini Bridge**, left sidebar, or ask the agent to open it) to browse synced Gemini chats and bind a Gemini `chat_id` to an existing or newly created Antigravity conversation.
+5. Once bound:
+   - **Auto-polling & symmetric badges**: The panel polls every 5s (0 LLM tokens) and shows the Gemini conversation name, sync state, and a top-right red badge counting new unsynced Gemini turns; clicking **Sync** attaches them as a context pill and clears the badge. On the matching `gemini.google.com` tab, bound **Auto-Watch** silently syncs completed turns, while a compact status box next to **Sync** displays the short Antigravity title and a top-right red badge counting new unsynced Antigravity turns.
+   - **In-memory file attachment**: Clicking **Sync** on Gemini when Antigravity updates exist builds an in-memory `.txt` file (`new File(...)`, never written to local disk), attaches it to the composer via `DataTransfer`, verifies the attachment in the DOM, and clears the badge (falling back to clipboard copy if upload verification fails).
+6. For unbound chats, you can still ask Antigravity to list/search Gemini chats, pull turns, or publish a brief via `publish_to_gemini`; in the matching tab, choose **Inject Update**, review the draft, and send it yourself.
 
 Antigravity normally discovers the plugin's own `mcp_config.json`. Use `--patch-global-mcp` / `-PatchGlobalMcp` only for compatibility with clients that need a global `gemini_web_bridge` entry. Changes to `~/.gemini/config/mcp_config.json` create numbered backups starting with `.bak`.
 

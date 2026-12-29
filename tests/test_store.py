@@ -133,13 +133,20 @@ class StoreTests(unittest.TestCase):
         self.assertEqual((state["agy_badge_count"], state["gemini_unsynced_turns"]), (2, 4))
         delta = self.store.pull_agy_delta(cid)
         self.assertEqual((delta["source"], delta["markdown"]), ("outbox", "Summary"))
-        self.assertEqual((delta["to_step"], delta["turns_count"]), (5, 2))
+        self.assertEqual((delta["to_step"], delta["turns_count"]), (-1, 2))
         new = self.store.publish_outbox(cid, "Next", "Replace", overwrite=True)["brief_id"]
-        self.assert_code("brief_id_mismatch", self.store.ack_agy_sync, cid, 5, first)
+        self.assert_code("brief_id_mismatch", self.store.ack_agy_sync, cid, -1, first)
         self.assertEqual(self.store.get_sync_status(cid)["agy_unsynced_turns"], 2)
         self.assertEqual(self.store.get_outbox(cid)["brief_id"], new)
-        for step in (5, 2):
-            ack = self.store.ack_agy_sync(cid, step, new)
+        ack = self.store.ack_agy_sync(cid, delta["to_step"], new)
+        self.assertEqual(ack["last_synced_agy_step"], -1)
+        # Transcript turns remain unsynced after acking the outbox brief.
+        self.assertEqual(self.store.get_sync_status(cid)["agy_unsynced_turns"], 2)
+        delta_t = self.store.pull_agy_delta(cid)
+        self.assertEqual((delta_t["source"], delta_t["to_step"]), ("transcript", 5))
+        self.assert_code("binding_mismatch", self.store.ack_agy_sync, cid, 5, None, "other_conv")
+        for step in (999999, 2):
+            ack = self.store.ack_agy_sync(cid, step, agy_conv_id="agy")
             self.assertEqual(ack["last_synced_agy_step"], 5)
         self.assertEqual(self.store.get_sync_status(cid)["agy_badge_count"], 0)
         self.assertFalse(self.store.pull_agy_delta(cid)["has_delta"])
@@ -149,7 +156,8 @@ class StoreTests(unittest.TestCase):
         self.assertIn("Three", delta["markdown"])
         self.assertNotIn("Two", delta["markdown"])
         self.assert_code("invalid_request", self.store.ack_agy_sync, cid, True)
-        self.store.ack_agy_sync(cid, delta["to_step"])
+        self.assert_code("invalid_request", self.store.ack_agy_sync, cid, 2**70)
+        self.store.ack_agy_sync(cid, delta["to_step"], agy_conv_id="agy")
         self.assertEqual(self.store.get_sync_status(cid)["agy_badge_count"], 0)
 
     def test_unbound_outbox_and_empty_delta(self):
@@ -519,6 +527,41 @@ class StoreTests(unittest.TestCase):
             self.store.ack_outbox(self.chat_id, first["brief_id"])["status"], "already_acked"
         )
         self.assertEqual(self.store.get_outbox(self.chat_id)["brief_id"], second["brief_id"])
+
+
+    def test_pull_gemini_delta_truncation_keeps_remaining_turns_unsynced(self):
+        cid = self.chat_id
+        big = {
+            "chat_id": cid,
+            "url": f"https://gemini.google.com/app/{cid}",
+            "title": "Long",
+            "turns": [
+                {"role": "user", "content": "a" * 300},
+                {"role": "model", "content": "b" * 300},
+                {"role": "user", "content": "c" * 300},
+            ],
+        }
+        self.store.bind_chat(cid, "agy")
+        self.store.upsert_chat(big)
+        first = self.store.pull_gemini_delta(cid, max_chars=500, mark_synced=True)
+        self.assertTrue(first["truncated"])
+        self.assertEqual(first["end_turn"], 1)
+        self.assertEqual(first["delta_turns"], 1)
+        self.assertEqual(first["gemini_unsynced_turns"], 2)
+        self.assertEqual(self.store.get_sync_status(cid)["gemini_unsynced_turns"], 2)
+
+    def test_force_replace_shrink_clamps_gemini_cursor(self):
+        cid = self.chat_id
+        self.store.bind_chat(cid, "agy")
+        self.store.upsert_chat(self.chat)
+        self.store.pull_gemini_delta(cid, mark_synced=True)
+        self.assertEqual(self.store.get_sync_status(cid)["gemini_unsynced_turns"], 0)
+        shorter = dict(self.chat, turns=self.chat["turns"][:2])
+        self.store.upsert_chat(shorter, force_replace=True)
+        self.assertEqual(self.store.get_sync_status(cid)["gemini_synced_turns"], 2)
+        grown = dict(self.chat, turns=self.chat["turns"][:3])
+        self.store.upsert_chat(grown)
+        self.assertEqual(self.store.get_sync_status(cid)["gemini_unsynced_turns"], 1)
 
 
 if __name__ == "__main__":

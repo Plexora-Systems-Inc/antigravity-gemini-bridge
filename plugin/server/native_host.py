@@ -33,7 +33,8 @@ def dispatch(req, data_dir):
     if action == "pull_agy_delta":
         return store.pull_agy_delta(req["chat_id"])
     if action == "ack_agy_sync":
-        return store.ack_agy_sync(req["chat_id"], req["to_step"], req.get("brief_id"))
+        return store.ack_agy_sync(req["chat_id"], req["to_step"], req.get("brief_id"),
+                                  req.get("agy_conv_id"))
     return store.ack_outbox(req["chat_id"], req["brief_id"])
 
 

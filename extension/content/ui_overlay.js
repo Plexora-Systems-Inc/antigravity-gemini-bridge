@@ -392,13 +392,16 @@
         return;
       }
       pendingAgyAck = {
-        chat_id: snapshot.chatId, to_step: delta.to_step, brief_id: delta.brief_id, filename: attached.filename,
+        chat_id: snapshot.chatId, agy_conv_id: conversation,
+        to_step: delta.to_step, brief_id: delta.brief_id, filename: attached.filename,
       };
     }
 
-    const { chat_id, to_step, brief_id, filename } = pendingAgyAck;
+    const { chat_id, agy_conv_id, to_step, brief_id, filename } = pendingAgyAck;
     try {
-      await send({ action: "ack_agy_sync", chat_id, to_step, brief_id, userConfirmed: true });
+      const ackMsg = { action: "ack_agy_sync", chat_id, to_step, brief_id, userConfirmed: true };
+      if (agy_conv_id) ackMsg.agy_conv_id = agy_conv_id;
+      await send(ackMsg);
     } catch {
       if (current()) showToast("File attached. Click Sync to retry acknowledgment.", "warning");
       return;
@@ -428,11 +431,13 @@
     try {
       const result = originalCapture
         ? { ok: !extractor.isStreaming(document), isStreaming: true, chat: originalCapture }
-        : extractor.extractChat(document, window.location.href);
+        : extractor.extractChat(document, window.location.href, turnOwners);
       if (!result.ok) {
-        const message = result.isStreaming
-          ? "Gemini is still responding. Sync after the response finishes."
-          : "No conversation turns were found to sync.";
+        const message = result.reason === "chat_loading"
+          ? "Gemini is still loading this conversation. Try again in a moment."
+          : result.isStreaming
+            ? "Gemini is still responding. Sync after the response finishes."
+            : "No conversation turns were found to sync.";
         showToast(message, "warning");
         return;
       }

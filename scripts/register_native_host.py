@@ -302,7 +302,7 @@ def manage(args, data, runtime):
             browsers.update(BROWSERS if args.browser == "all" else [args.browser])
             runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
             runtime.chmod(0o700)
-            for name in ("__init__.py", "protocol.py", "store.py", "native_host.py"):
+            for name in ("__init__.py", "protocol.py", "store.py", "agy_reader.py", "native_host.py"):
                 source = ROOT / "plugin/server" / name
                 store.atomic_write_text(child(runtime, name), source.read_text(encoding="utf-8"),
                                         0o755 if name == "native_host.py" else 0o600)

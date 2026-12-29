@@ -299,11 +299,13 @@ test("worker scopes status, pull and confirmed acknowledgments to the sender cha
     });
     assert.equal(validate({ ...message, chat_id: "other" }).error.code, "chat_id_mismatch");
     assert.equal(validate({ ...message, chat_id: "../abc" }).error.code, "invalid_chat_id");
-    assert.equal(worker.validateBridgeRequest(message, gemini + "/app").ok, true);
+    assert.equal(worker.validateBridgeRequest(message, gemini + "/app").error.code, "chat_id_mismatch");
   }
-  for (const to_step of [-2, 1.5, "3", undefined]) {
+  for (const to_step of [-2, 1.5, "3", undefined, Number.MAX_SAFE_INTEGER + 1]) {
     assert.equal(validate({ ...ack, to_step }).error.code, "invalid_to_step");
   }
+  assert.equal(validate({ ...ack, agy_conv_id: "../bad" }).error.code, "invalid_agy_conv_id");
+  assert.equal(validate({ ...ack, agy_conv_id: "conv-1" }).payload.agy_conv_id, "conv-1");
   for (const userConfirmed of [undefined, false, "true"]) {
     assert.equal(validate({ ...ack, userConfirmed }).error.code, "confirmation_required");
   }
@@ -538,7 +540,10 @@ test("file input prefers an enabled text upload in nested open roots and dispatc
   const doc = uploadDocument(disabled, el("input", { type: "file", accept: "image/*" }), host);
   const events = [];
   for (const type of ["input", "change"]) {
-    input.addEventListener(type, (event) => events.push([type, event.bubbles, event.composed]));
+    input.addEventListener(type, (event) => {
+      events.push([type, event.bubbles, event.composed]);
+      if (type === "change") root.appendChild(el("div", { class: "file-preview" }, "sync.txt"));
+    });
   }
   assert.equal(extractor.findFileInput(doc), input);
   assert.deepEqual(await extractor.attachTextAsFile(doc, "Δ notes", "sync.txt", { verifyWaitMs: 0 }),
@@ -810,7 +815,9 @@ async function startPull(ui) {
 
 test("bound status shows the short title, full tooltip and capped badge until verified attachment is acknowledged", async () => {
   const input = el("input", { type: "file" });
-  const ui = mountOverlay(uploadDocument(el("user-query", {}, "Hello"), input));
+  const doc = uploadDocument(el("user-query", {}, "Hello"), input);
+  input.addEventListener("change", () => doc.append(el("div", { class: "file-preview" }, "update.txt")));
+  const ui = mountOverlay(doc);
   nextRequest(ui.requests, "get_sync_status").answer(statusReply({ agy_badge_count: 101 }));
   await settle();
   assert.equal(ui.status.hidden, false);
@@ -826,7 +833,8 @@ test("bound status shows the short title, full tooltip and capped badge until ve
   assert.equal(await input.files[0].text(), delta.markdown);
   const ack = nextRequest(ui.requests, "ack_agy_sync");
   assert.deepEqual({ ...ack.message }, {
-    action: "ack_agy_sync", chat_id: "abc", to_step: 12, brief_id: "brief-2", userConfirmed: true,
+    action: "ack_agy_sync", chat_id: "abc", agy_conv_id: "conv",
+    to_step: 12, brief_id: "brief-2", userConfirmed: true,
   });
   assert.equal(ui.badge.hidden, false);
   ui.poll();
@@ -844,8 +852,12 @@ test("bound status shows the short title, full tooltip and capped badge until ve
 test("bound outbox with no badge retries a transient ack failure without attaching twice", async () => {
   const input = el("input", { type: "file" });
   let attachments = 0;
-  input.addEventListener("change", () => attachments++);
-  const ui = mountOverlay(uploadDocument(el("user-query", {}, "Hello"), input));
+  const doc = uploadDocument(el("user-query", {}, "Hello"), input);
+  input.addEventListener("change", () => {
+    attachments++;
+    doc.append(el("div", { class: "file-preview" }, "update.txt"));
+  });
+  const ui = mountOverlay(doc);
   nextRequest(ui.requests, "get_sync_status").answer(statusReply({
     agy_badge_count: 0, has_outbox: true, outbox_brief_id: delta.brief_id,
   }));
@@ -982,7 +994,9 @@ test("an image-only picker and a stale named preview cannot verify an ignored up
 test("changing the Antigravity binding invalidates both late pulls and pending acknowledgments", async () => {
   for (const stage of ["pull", "retry"]) {
     const input = el("input", { type: "file" });
-    const ui = mountOverlay(uploadDocument(el("user-query", {}, "Hello"), input));
+    const doc = uploadDocument(el("user-query", {}, "Hello"), input);
+    input.addEventListener("change", () => doc.append(el("div", { class: "file-preview" }, "update.txt")));
+    const ui = mountOverlay(doc);
     nextRequest(ui.requests, "get_sync_status").answer(statusReply());
     await settle();
     const pull = await startPull(ui);

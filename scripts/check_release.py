@@ -13,10 +13,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 SIZES = (16, 48, 128)
 REQUIRED = (
-    "plugin/plugin.json", "plugin/mcp_config.json", "extension/manifest.json",
+    "plugin/plugin.json", "plugin/mcp_config.json", "plugin/server/panel.html",
+    "extension/manifest.json",
     "extension/background/service_worker.js",
     *(f"plugin/server/{name}.py" for name in
-      ("__init__", "protocol", "store", "native_host", "mcp_server", "cli")),
+      ("__init__", "protocol", "store", "agy_reader", "native_host", "mcp_server", "cli")),
     *(f"plugin/skills/{name}-gemini/SKILL.md" for name in ("pull", "push")),
     *(f"extension/icons/icon-{size}.png" for size in SIZES),
     *(f"extension/content/{name}.js" for name in ("selectors", "md_converter", "extractor", "ui_overlay")),

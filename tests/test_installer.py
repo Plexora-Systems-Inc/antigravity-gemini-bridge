@@ -327,6 +327,17 @@ class InstallerTests(Checkout):
         ping_resp = protocol.read_message(__import__("io").BytesIO(ping_raw))
         self.assertTrue(ping_resp["ok"])
         self.assertEqual(ping_resp["data_dir"], str(self.data.resolve()))
+        self.assertTrue((self.runtime / "agy_reader.py").is_file())
+        status_raw = subprocess.run(
+            [launcher],
+            input=protocol.encode_frame({"action": "get_sync_status", "chat_id": "abc123"}),
+            env=clean_env,
+            capture_output=True,
+            check=True,
+        ).stdout
+        status_resp = protocol.read_message(__import__("io").BytesIO(status_raw))
+        self.assertTrue(status_resp["ok"])
+        self.assertFalse(status_resp["bound"])
         self.assertTrue(json.loads(self.run_cmd(sys.executable, target / "server/cli.py",
                                                 "doctor", "--json"))["ok"])
         ext_dir = self.data / "extension"

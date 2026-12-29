@@ -178,8 +178,7 @@
           for (const type of ["dragenter", "dragover", "drop"]) target.dispatchEvent(transferEvent(type, dt));
         }
         if (waitMs > 0 && delay) await new Promise((resolve) => delay(resolve, waitMs));
-        if (Array.from(input?.files || []).some((item) => item.name === safeName) ||
-            hasAttachmentEvidence(doc, safeName, before)) {
+        if (hasAttachmentEvidence(doc, safeName, before)) {
           return { ok: true, method, filename: safeName };
         }
       } catch {

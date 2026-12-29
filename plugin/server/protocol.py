@@ -171,8 +171,8 @@ def validate_chat(chat: dict) -> dict:
 
 
 def validate_sync_step(value: int) -> int:
-    if type(value) is not int or value < -1:
-        raise ProtocolError("invalid_request", "to_step must be an integer >= -1")
+    if type(value) is not int or value < -1 or value > 2**63 - 1:
+        raise ProtocolError("invalid_request", "to_step must be an integer between -1 and 2^63-1")
     return value
 
 
@@ -200,6 +200,8 @@ def validate_request(msg: dict) -> dict:
         result["chat_id"] = validate_identifier(msg.get("chat_id"), "chat_id")
         if action == "ack_agy_sync":
             result["to_step"] = validate_sync_step(msg.get("to_step"))
+            if msg.get("agy_conv_id") is not None:
+                result["agy_conv_id"] = validate_identifier(msg.get("agy_conv_id"), "agy_conv_id")
         if action == "ack_outbox" or (action == "ack_agy_sync" and msg.get("brief_id") is not None):
             result["brief_id"] = validate_identifier(msg.get("brief_id"), "brief_id")
     return result

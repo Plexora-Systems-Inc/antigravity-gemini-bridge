@@ -41,7 +41,7 @@ function validateBridgeRequest(message, senderUrl) {
 
   if (action !== "get_outbox" && action !== "ack_outbox") {
     const senderChatId = parseChatIdFromUrl(senderUrl);
-    if (senderChatId && senderChatId !== chatId) {
+    if (!senderChatId || senderChatId !== chatId) {
       return bridgeError("chat_id_mismatch", "The chat does not match the current Gemini route.");
     }
   }
@@ -54,10 +54,16 @@ function validateBridgeRequest(message, senderUrl) {
   } else {
     payload.chat_id = chatId;
     if (action === "ack_agy_sync") {
-      if (!Number.isInteger(message.to_step) || message.to_step < -1) {
+      if (!Number.isSafeInteger(message.to_step) || message.to_step < -1) {
         return bridgeError("invalid_to_step", "Invalid Antigravity step.");
       }
       payload.to_step = message.to_step;
+      if (message.agy_conv_id != null) {
+        if (!bridgeSelectors.isValidId(message.agy_conv_id)) {
+          return bridgeError("invalid_agy_conv_id", "Invalid Antigravity conversation ID.");
+        }
+        payload.agy_conv_id = message.agy_conv_id;
+      }
     }
     if (action === "ack_outbox" || action === "ack_agy_sync") {
       if ((action === "ack_outbox" || message.brief_id != null) && !bridgeSelectors.isValidId(message.brief_id)) {

@@ -58,7 +58,7 @@
     dropZones: Object.freeze(["rich-textarea", ".input-area-container", ".text-input-field", "form"]),
     attachmentChips: Object.freeze([
       '[data-test-id="file-preview"]', ".file-preview", "uploader-file-preview", '[class*="file-chip"]',
-      '[class*="attachment"]', '[aria-label*=".txt"]', '[aria-label*=".md"]',
+      '[aria-label*=".txt"]', '[aria-label*=".md"]',
     ]),
     streamingIndicators: Object.freeze([
       'button[aria-label*="Stop"]', '[data-is-streaming="true"]', ".streaming", "mat-progress-bar",

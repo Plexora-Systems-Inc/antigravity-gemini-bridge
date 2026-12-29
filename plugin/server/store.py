@@ -562,7 +562,18 @@ class BridgeStore:
                 or not isinstance(mark_current_synced, bool)):
             raise protocol.ProtocolError("invalid_request", "Invalid binding fields")
         transcript = read_conversation_turns(agy_conv_id, brain_dir=brain_dir)
-        title = agy_title or short_title(transcript["first_user_text"], 200) or agy_conv_id[:8]
+        title = agy_title.strip()
+        if not title or title.startswith("@["):
+            try:
+                if __package__:
+                    from .agy_reader import resolve_conversation_display
+                else:
+                    from agy_reader import resolve_conversation_display
+                resolved = resolve_conversation_display(agy_conv_id, brain_dir=brain_dir)
+                title = resolved.get("title") or title
+            except Exception:
+                pass
+        title = title or short_title(transcript["first_user_text"], 200) or agy_conv_id[:8]
         with self._lock(), self._connect() as db:
             old = self._binding(db, chat_id)
             chat = db.execute("SELECT turns_count FROM chats WHERE chat_id=?", (chat_id,)).fetchone()
@@ -602,9 +613,25 @@ class BridgeStore:
         unsynced = len(transcript["turns"])
         synced = binding["last_synced_gemini_turns"] if binding else 0
         title = binding["agy_title"] if binding else ""
+        short = short_title(title)
+        if binding:
+            try:
+                if __package__:
+                    from .agy_reader import resolve_conversation_display
+                else:
+                    from agy_reader import resolve_conversation_display
+                resolved = resolve_conversation_display(binding["agy_conv_id"], brain_dir=brain_dir)
+                if resolved.get("title") and (not title or title.startswith("@[") or "/" not in title):
+                    title = resolved["title"]
+                    short = resolved.get("short_title") or short_title(title)
+                elif "/" in title:
+                    short = short_title(title.split("/", 1)[1])
+            except Exception:
+                if "/" in title:
+                    short = short_title(title.split("/", 1)[1])
         return dict(ok=True, chat_id=chat_id, bound=bool(binding),
                     agy_conv_id=binding["agy_conv_id"] if binding else None,
-                    agy_title=title, agy_short_title=short_title(title),
+                    agy_title=title, agy_short_title=short,
                     auto_watch=bool(binding and binding["auto_watch"]),
                     agy_unsynced_turns=unsynced, agy_badge_count=unsynced or int(bool(pending)),
                     agy_latest_step=transcript["latest_step"], gemini_stored_turns=stored,

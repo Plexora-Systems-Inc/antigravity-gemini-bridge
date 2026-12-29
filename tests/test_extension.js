@@ -231,7 +231,7 @@ test("manifest pins a 2048-bit RSA public key and scopes Chrome permissions to G
 });
 
 test("Gemini routes accept chat paths and reject unsafe or ambiguous IDs and origins", () => {
-  const valid = ["/app/abc", "/u/2/app/a_1-2", "/gem/my-gem/chat123", "/app/xyz/"];
+  const valid = ["/app/abc", "/u/2/app/a_1-2", "/gem/my-gem/chat123", "/u/2/gem/my-gem/chat456", "/app/xyz/"];
   for (const path of valid) {
     assert.deepEqual(selectors.parseGeminiRoute(`${gemini}${path}?mode=x#turn`), {
       path, chatId: path.split("/").filter(Boolean).at(-1), isChatRoute: true,
@@ -436,6 +436,45 @@ test("extractor sorts mixed selectors in DOM order, deduplicates wrappers and sk
   });
   assert.equal(extractor.extractChat(new MockDocument(el("user-query", {}, "Hi")), sender.url).chat.title,
     "Untitled");
+});
+
+test("extractor prefers exact chatId link and header over Notebook aria-current sidebar link", () => {
+  const url = `${gemini}/u/2/app/chat_real`;
+  const doc = new MockDocument(
+    el("nav", {}, el("a", { href: "/u/2/app", "aria-current": "page" }, "Engineering")),
+    el("a", { href: "/u/2/app/chat_real" }, el("span", { class: "conversation-title" }, "Bridge Debugging")),
+    el("user-query", {}, "Hello"));
+  doc.title = "Engineering - Google Gemini";
+  assert.equal(extractor.extractChat(doc, url).chat.title, "Bridge Debugging");
+
+  const doc2 = new MockDocument(
+    el("nav", {}, el("a", { href: "/u/2/app/other_id" }, el("span", { class: "conversation-title" }, "Notebook"))),
+    el("div", { "data-test-id": "conversation-title" }, "Header Title"),
+    el("user-query", {}, "Hello"));
+  assert.equal(extractor.extractChat(doc2, url).chat.title, "Header Title");
+
+  const doc3 = new MockDocument(
+    el("a", { href: "/u/2/app", "aria-current": "page" }, "Engineering"),
+    el("user-query", {}, "Hello"));
+  doc3.title = "Real Tab Title - Google Gemini";
+  assert.equal(extractor.extractChat(doc3, url).chat.title, "Real Tab Title");
+});
+
+test("service worker accepts SPA pushState route_url and chat.url when sender.url lags", () => {
+  const staleSender = `${gemini}/u/2/app/old_chat`;
+  const newUrl = `${gemini}/u/2/app/new_chat`;
+  assert.equal(worker.validateBridgeRequest(
+    { action: "upsert_chat", chat: { chat_id: "new_chat", url: newUrl, title: "T", turns: [] } },
+    staleSender).ok, true);
+  assert.equal(worker.validateBridgeRequest(
+    { action: "upsert_chat", chat: { chat_id: "new_chat", url: staleSender, title: "T", turns: [] } },
+    staleSender).error.code, "chat_id_mismatch");
+  assert.equal(worker.validateBridgeRequest(
+    { action: "get_sync_status", chat_id: "new_chat", route_url: newUrl },
+    `${gemini}/u/2/app`).ok, true);
+  assert.equal(worker.validateBridgeRequest(
+    { action: "get_sync_status", chat_id: "new_chat", route_url: "https://evil.test/u/2/app/new_chat" },
+    staleSender).error.code, "chat_id_mismatch");
 });
 
 test("extractor rejects empty captures and waits for visible streaming indicators", () => {
@@ -835,6 +874,7 @@ test("bound status shows the short title, full tooltip and capped badge until ve
   assert.deepEqual({ ...ack.message }, {
     action: "ack_agy_sync", chat_id: "abc", agy_conv_id: "conv",
     to_step: 12, brief_id: "brief-2", userConfirmed: true,
+    route_url: "https://gemini.google.com/app/abc",
   });
   assert.equal(ui.badge.hidden, false);
   ui.poll();

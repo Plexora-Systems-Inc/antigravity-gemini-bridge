@@ -21,7 +21,7 @@
     if (url.protocol !== "https:" || url.origin !== GEMINI_ORIGIN) return EMPTY_ROUTE;
 
     const path = url.pathname;
-    const match = /^\/(?:app|u\/[0-9]+\/app|gem\/[^/]+)\/([^/]+)\/?$/.exec(path);
+    const match = /^\/(?:u\/[0-9]+\/)?(?:app|gem\/[^/]+)\/([^/]+)\/?$/.exec(path);
     const chatId = isValidId(match?.[1]) ? match[1] : null;
     return { chatId, path, isChatRoute: chatId !== null };
   }
@@ -47,8 +47,8 @@
       ".code-block-decoration span", ".code-block-header span",
     ]),
     chatTitle: Object.freeze([
-      '[data-test-id="conversation-title"]', ".conversation-title", 'a[aria-current="page"]',
-      '[role="link"][aria-current="page"]', ".conversation.selected", ".conversation.active",
+      '[data-test-id="conversation-title"]', ".conversation-title", "conversation-title",
+      ".conversation.selected", ".conversation.active",
     ]),
     composer: Object.freeze([
       'rich-textarea div[contenteditable="true"]', 'div[contenteditable="true"][role="textbox"]',

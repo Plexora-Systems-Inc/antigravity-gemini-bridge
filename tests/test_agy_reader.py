@@ -146,3 +146,51 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(result["turns_included"], 1)
         with self.assertRaises(protocol.ProtocolError):
             reader.render_agy_delta_markdown("../abc", "Title", turns)
+
+    def test_summary_db_project_titles_and_subagent_filter(self):
+        from contextlib import closing
+        import sqlite3
+        root = self.brain / "nested" / "brain"
+        for cid, text in (
+            ("conv_main", "@[/some/path]"),
+            ("conv_sibling", "follow up"),
+            ("conv_solo", "solo prompt"),
+            ("conv_sub", "subtask"),
+        ):
+            path = root / cid / ".system_generated/logs/transcript.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(dict(
+                source="USER_EXPLICIT", type="USER_INPUT", content=text, step_index=0
+            )) + "\n", encoding="utf-8")
+        db_path = root.parent / "conversation_summaries.db"
+        with closing(sqlite3.connect(db_path)) as conn:
+            with conn:
+                conn.execute("""
+                    CREATE TABLE conversation_summaries (
+                        conversation_id TEXT PRIMARY KEY,
+                        title TEXT, project_id TEXT,
+                        non_top_level INTEGER, parent_conversation_id TEXT,
+                        last_modified_time TEXT
+                    )
+                """)
+                conn.execute("CREATE TABLE conversations_fts (conversation_id TEXT, project TEXT)")
+                conn.executemany(
+                    "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)",
+                    [
+                        ("conv_main", "Bridge Implementation", "pid_eng", 0, "", "2026-12-29T10:00:00Z"),
+                        ("conv_sibling", "Sibling Chat", "pid_eng", 0, "", "2026-12-29T10:01:00Z"),
+                        ("conv_solo", "Standalone Chat", "", 0, "", "2026-12-29T10:02:00Z"),
+                        ("conv_sub", "Worker Subagent", "pid_eng", 1, "conv_main", "2026-12-29T10:03:00Z"),
+                    ],
+                )
+                conn.execute("INSERT INTO conversations_fts VALUES ('conv_main', 'Engineering')")
+        with patch.dict(os.environ, AGY_BRAIN_DIR=str(root)):
+            items = {item["conv_id"]: item for item in reader.list_agy_conversations(10)}
+            self.assertNotIn("conv_sub", items)
+            self.assertEqual(items["conv_main"]["title"], "Engineering/Bridge Implementation")
+            self.assertEqual(items["conv_main"]["short_title"], "Bridge Implementa…")
+            self.assertEqual(items["conv_sibling"]["title"], "Engineering/Sibling Chat")
+            self.assertEqual(items["conv_solo"]["title"], "Standalone Chat")
+            resolved = reader.resolve_conversation_display("conv_main")
+            self.assertEqual(resolved["title"], "Engineering/Bridge Implementation")
+            self.assertEqual(resolved["project"], "Engineering")

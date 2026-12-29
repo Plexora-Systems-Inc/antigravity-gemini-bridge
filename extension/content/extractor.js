@@ -19,17 +19,77 @@
       Array.from(doc.querySelectorAll(selector)).some((node) => !hidden(node)));
   }
 
-  function cleanTitle(doc) {
-    const activeItem = selectors.chatTitle.filter((selector) => /current|active|selected/.test(selector));
-    const choices = [...activeItem, ...selectors.chatTitle.filter((selector) => !activeItem.includes(selector))];
-    for (const selector of choices) {
-      for (const node of doc.querySelectorAll(selector)) {
-        const title = (node.innerText ?? node.textContent ?? "").replace(/\s+/g, " ").trim();
-        if (title && !hidden(node)) return title;
+  const GENERIC_TITLES = /^(?:google\s+)?gemini$|^new\s+chat$/i;
+
+  function isGenericTitle(title) {
+    return !title || GENERIC_TITLES.test(title);
+  }
+
+  function cleanText(node) {
+    return (node?.innerText ?? node?.textContent ?? "").replace(/\s+/g, " ").trim();
+  }
+
+  function nodeRouteChatId(node) {
+    const href = node?.getAttribute?.("href");
+    if (!href) return null;
+    try {
+      return selectors.parseGeminiRoute(new URL(href, selectors.GEMINI_ORIGIN).href).chatId;
+    } catch {
+      return null;
+    }
+  }
+
+  function ancestorLinkChatId(node) {
+    for (let current = node; current; current = current.parentElement) {
+      if ((current.localName || current.tagName || "").toLowerCase() === "a") {
+        return { found: true, chatId: nodeRouteChatId(current) };
       }
     }
-    return (doc.title || "").replace(/\s+/g, " ").trim()
-      .replace(/\s+[-–—|]\s+(?:Google )?Gemini$/i, "") || "Gemini Chat";
+    return { found: false, chatId: null };
+  }
+
+  function cleanTitle(doc, chatId, turns = []) {
+    // 1. Exact chatId link in DOM (avoids Notebook/Folder sidebar entries).
+    if (chatId) {
+      for (const link of doc.querySelectorAll("a[href]")) {
+        if (hidden(link) || nodeRouteChatId(link) !== chatId) continue;
+        const inner = link.querySelector?.('[data-test-id="conversation-title"], .conversation-title');
+        const candidate = cleanText(inner) || cleanText(link);
+        if (!isGenericTitle(candidate)) return candidate;
+      }
+    }
+    // 2. Dedicated conversation title header (skip links pointing to a different route or notebook).
+    for (const selector of ['[data-test-id="conversation-title"]', ".conversation-title", "conversation-title"]) {
+      for (const node of doc.querySelectorAll(selector)) {
+        if (hidden(node)) continue;
+        const ancestor = ancestorLinkChatId(node);
+        if (ancestor.found && ancestor.chatId !== chatId) continue;
+        const candidate = cleanText(node);
+        if (!isGenericTitle(candidate)) return candidate;
+      }
+    }
+    // 3. document.title stripped of the Gemini suffix.
+    const docTitle = (doc.title || "").replace(/\s+/g, " ").trim()
+      .replace(/\s+[-–—|]\s+(?:Google )?Gemini$/i, "").trim();
+    if (!isGenericTitle(docTitle)) return docTitle;
+    // 4. Active conversation item (ignore links pointing elsewhere).
+    for (const selector of [".conversation.selected", ".conversation.active"]) {
+      for (const node of doc.querySelectorAll(selector)) {
+        if (hidden(node)) continue;
+        const ancestor = ancestorLinkChatId(node);
+        if (ancestor.found && ancestor.chatId !== chatId) continue;
+        const candidate = cleanText(node);
+        if (!isGenericTitle(candidate)) return candidate;
+      }
+    }
+    // 5. Fallback to first user turn snippet.
+    const firstUser = turns.find((turn) => turn.role === "user" && turn.content.trim());
+    if (firstUser) {
+      const line = firstUser.content.split(/\r?\n/).find((part) => part.trim()) || "";
+      const snippet = line.replace(/\s+/g, " ").trim();
+      if (snippet) return snippet.length > 60 ? snippet.slice(0, 59).trimEnd() + "…" : snippet;
+    }
+    return "Gemini Chat";
   }
 
   function extractChat(doc, urlStr, turnOwners) {
@@ -71,7 +131,7 @@
     if (!turns.length) return { ok: false, error: "no_turns_found" };
     return {
       ok: true,
-      chat: { chat_id: route.chatId, url: new URL(urlStr).href, title: cleanTitle(doc), turns },
+      chat: { chat_id: route.chatId, url: new URL(urlStr).href, title: cleanTitle(doc, route.chatId, turns), turns },
     };
   }
 

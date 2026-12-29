@@ -331,7 +331,9 @@
     const current = () => isCurrent(snapshot) && revision === statusRevision;
     try {
       if (!legacyHost) {
-        const status = await send({ action: "get_sync_status", chat_id: snapshot.chatId }).catch((error) => {
+        const status = await send({
+          action: "get_sync_status", chat_id: snapshot.chatId, route_url: window.location.href,
+        }).catch((error) => {
           if (error.code !== "invalid_action") throw error;
           return null;
         });
@@ -368,7 +370,9 @@
     const conversation = syncState.agy_conv_id;
     const current = () => isCurrent(snapshot) && syncState.bound === true && syncState.agy_conv_id === conversation;
     if (!pendingAgyAck) {
-      const delta = await send({ action: "pull_agy_delta", chat_id: snapshot.chatId });
+      const delta = await send({
+        action: "pull_agy_delta", chat_id: snapshot.chatId, route_url: window.location.href,
+      });
       if (!current() || delta.chat_id !== snapshot.chatId ||
           (delta.agy_conv_id && conversation && delta.agy_conv_id !== conversation)) return;
       if (!delta.has_delta || typeof delta.markdown !== "string" || !delta.markdown.trim()) {
@@ -399,7 +403,10 @@
 
     const { chat_id, agy_conv_id, to_step, brief_id, filename } = pendingAgyAck;
     try {
-      const ackMsg = { action: "ack_agy_sync", chat_id, to_step, brief_id, userConfirmed: true };
+      const ackMsg = {
+        action: "ack_agy_sync", chat_id, to_step, brief_id,
+        userConfirmed: true, route_url: window.location.href,
+      };
       if (agy_conv_id) ackMsg.agy_conv_id = agy_conv_id;
       await send(ackMsg);
     } catch {

@@ -40,8 +40,11 @@ function validateBridgeRequest(message, senderUrl) {
   }
 
   if (action !== "get_outbox" && action !== "ack_outbox") {
-    const senderChatId = parseChatIdFromUrl(senderUrl);
-    if (!senderChatId || senderChatId !== chatId) {
+    const routeUrl = action === "upsert_chat"
+      ? (typeof message.chat?.url === "string" ? message.chat.url : senderUrl)
+      : (typeof message.route_url === "string" ? message.route_url : senderUrl);
+    const routeChatId = parseChatIdFromUrl(routeUrl);
+    if (!routeChatId || routeChatId !== chatId) {
       return bridgeError("chat_id_mismatch", "The chat does not match the current Gemini route.");
     }
   }

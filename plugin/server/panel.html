@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-jAhlRZDc8KpLDrS8nPpw3+imWkVMkDGff/se+uJr318='; style-src 'sha256-FwHUbqtdMduWSPozaCcyxyFnMgvEA0lMfF29zp3nJkU='; base-uri 'none'; form-action 'none'">
+<title>Gemini Bridge</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: var(--color-background-primary, light-dark(#f7f9fc, #14171d));
+  --card: var(--color-background-secondary, light-dark(#fff, #1e222b));
+  --soft: var(--color-background-tertiary, light-dark(#eef2f7, #282e39));
+  --ink: var(--color-text-primary, light-dark(#172137, #eef2fa));
+  --muted: var(--color-text-secondary, light-dark(#57657a, #aebacc));
+  --line: var(--color-border-primary, light-dark(#dce2ec, #383f4c));
+  --accent: light-dark(#3159c9, #a7beff);
+  --teal: light-dark(#006d68, #74dbce);
+  --danger: light-dark(#af2337, #ff97a6);
+}
+* { box-sizing: border-box; min-width: 0 }
+[hidden] { display: none !important }
+body {
+  margin: 0; background: var(--bg); color: var(--ink); overflow-wrap: anywhere;
+  font: 13px/1.45 var(--font-sans, system-ui, sans-serif);
+}
+main { max-width: 740px; margin: auto; padding: 14px; display: grid; gap: 14px }
+.row, label { display: flex; flex-wrap: wrap; align-items: center; gap: 7px }
+.between { justify-content: space-between }
+h1, h2, h3, p, pre { margin: 0 }
+h1 { font-size: 17px; letter-spacing: -.4px }
+h2, h3 { font-size: 14px; font-weight: 650 }
+h3 { padding-right: 32px; font-size: 16px }
+label, .muted, #status, pre { color: var(--muted); font-size: 12px }
+button, select, input[type=search] {
+  border: 1px solid var(--line); border-radius: 7px; background: var(--card);
+  color: var(--ink); padding: 6px 9px; font: inherit;
+}
+button, label, select { cursor: pointer }
+button { font-size: 12px; font-weight: 600; padding: 5px 10px }
+button:hover:enabled { border-color: var(--accent); background: var(--soft) }
+button.primary, button.primary:hover:enabled { background: #3258c8; color: white; border-color: transparent }
+button.primary:hover:enabled { background: #2446ac }
+button:disabled { opacity: .55; cursor: default }
+button.unbind { color: var(--danger); margin-left: auto }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+input[type=checkbox] { margin: 0; accent-color: #3258c8 }
+input[type=search], select { width: 100% }
+select { flex: 1 1 165px; text-overflow: ellipsis }
+.pill, .badge {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  border-radius: 20px; padding: 2px 8px; font-size: 11px; font-weight: 600;
+  color: var(--muted); background: var(--soft);
+}
+.teal { color: var(--teal) }
+.green { color: light-dark(#166835, #7dde9c) }
+.amber { color: light-dark(#905000, #ffc566) }
+.pill:is(.teal, .green, .amber) { background: color-mix(in srgb, currentColor 10%, var(--card)) }
+.live::before { content: ""; background: currentColor; width: 6px; height: 6px; border-radius: 50% }
+.badge { justify-content: center; background: #c92b40; color: #fff; min-width: 17px; padding: 0 5px }
+#active > .badge { position: absolute; top: 12px; right: 12px; padding: 2px 7px; min-width: 22px; font-size: 12px }
+.stack, .card { display: grid; gap: 8px }
+.card { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 12px }
+#active { border-top: 3px solid var(--accent) }
+#active .actions { padding-top: 9px; border-top: 1px solid var(--line) }
+#chats { gap: 6px }
+#chats .card { padding: 10px 11px }
+#chats .selected { border-color: var(--accent) }
+.chat-title {
+  text-align: left; padding: 0; background: transparent; border: none; font-size: 13px;
+  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.chat-title:hover:enabled { background: transparent; color: var(--accent); text-decoration: underline }
+#status:empty { display: none }
+#status.error { color: var(--danger) }
+pre { white-space: pre-wrap; max-height: 220px; overflow: auto; background: var(--soft); padding: 10px; border-radius: 8px }
+@media (max-width: 360px) {
+  main { padding: 10px; gap: 11px }
+  .row { gap: 6px }
+  button { padding: 5px 8px }
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="row between">
+    <div class="row">
+      <h1>Gemini Bridge</h1>
+      <span class="pill" id="version">v0.1.0</span>
+      <span class="pill teal">0 tokens refresh</span>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="auto" checked> Auto 5s</label>
+      <button id="refresh" disabled>Refresh</button>
+    </div>
+  </header>
+  <section class="card" id="active" aria-label="Bound Gemini chat">Connecting to Antigravity…</section>
+  <section class="stack">
+    <h2><label for="target">Target Antigravity conversation</label></h2>
+    <div class="row">
+      <select id="target" disabled></select>
+      <button id="new-chat" hidden>New AGY Chat &amp; Bind</button>
+    </div>
+    <p class="muted" id="selection" hidden></p>
+  </section>
+  <p id="status" role="status"></p>
+  <details id="preview" hidden>
+    <summary>Gemini Markdown preview</summary>
+    <pre tabindex="0" id="markdown"></pre>
+  </details>
+  <section class="stack">
+    <h2>Synced Gemini chats</h2>
+    <input id="search" type="search" placeholder="Search titles and turns" aria-label="Search Gemini chats">
+    <div class="stack" id="chats"></div>
+  </section>
+</main>
+<script>
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const pending = new Map();
+  let rpcId = 0;
+  let hostCapabilities = {};
+  let initialized = false;
+  let inFlight = false;
+  let refreshQueued = false;
+  let selectedId = "";
+  let selectedTitle = "";
+  let targetId = "";
+  let snapshot;
+  let searchTimer;
+
+  function post(message) {
+    window.parent.postMessage({jsonrpc: "2.0", ...message}, "*");
+  }
+
+  function request(method, params) {
+    const id = ++rpcId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error("Host timed out on " + method));
+      }, 15000);
+      pending.set(id, {resolve, reject, timer});
+      post({id, method, params});
+    });
+  }
+
+  function applyTheme(context) {
+    const root = document.documentElement;
+    if (["light", "dark"].includes(context?.theme)) root.style.colorScheme = context.theme;
+    for (const [key, value] of Object.entries(context?.styles?.variables || {})) {
+      if (key.startsWith("--") && typeof value === "string") root.style.setProperty(key, value);
+    }
+  }
+
+  window.addEventListener("message", event => {
+    const msg = event.data;
+    if (event.source !== window.parent || msg?.jsonrpc !== "2.0") return;
+    if (!msg.method && pending.has(msg.id)) {
+      const call = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(call.timer);
+      if (msg.error || msg.result?.isError) {
+        let detail = msg.error?.message || msg.result?.content?.[0]?.text || "Request failed";
+        try {
+          detail = JSON.parse(detail)?.error?.message || detail;
+        } catch { /* Host errors can also be plain text. */ }
+        call.reject(new Error(detail));
+      } else {
+        call.resolve(msg.result);
+      }
+    } else if (msg.method === "ping" && msg.id !== undefined) {
+      post({id: msg.id, result: {}});
+    } else if (msg.method === "ui/notifications/host-context-changed") {
+      applyTheme(msg.params);
+    } else if (msg.method === "ui/notifications/tool-result") {
+      const data = msg.params?.structuredContent || msg.params?.result?.structuredContent;
+      const state = data?.state || data;
+      if (state?.bindings && state.chats) {
+        selectedId = state.active_binding?.chat_id || "";
+        targetId = "";
+        render(state);
+      }
+    }
+  });
+
+  async function tool(name, args) {
+    const result = await request("tools/call", {name, arguments: args});
+    if (!result?.structuredContent) throw new Error("Missing bridge response");
+    return result.structuredContent;
+  }
+
+  function status(text, error = false) {
+    $("status").textContent = text;
+    $("status").className = error ? "error" : "";
+  }
+
+  async function run(action) {
+    if (!initialized || inFlight) return;
+    const focusedId = document.activeElement?.id;
+    inFlight = true;
+    $("refresh").disabled = true;
+    document.querySelectorAll("main section button, #active input").forEach(node => node.disabled = true);
+    try {
+      await action();
+    } catch (error) {
+      status(error.message, true);
+    } finally {
+      inFlight = false;
+      $("refresh").disabled = false;
+      if (snapshot) render(snapshot);
+      // Polling replaces the cards. Keep keyboard focus on the same chat and action.
+      if (focusedId && document.activeElement === document.body) {
+        $(focusedId)?.focus({preventScroll: true});
+      }
+      if (refreshQueued) {
+        refreshQueued = false;
+        refresh();
+      }
+    }
+  }
+
+  function refresh() {
+    if (inFlight) {
+      refreshQueued = true;
+      return;
+    }
+    run(async () => {
+      snapshot = await tool("bridge_panel_state", {chat_id: selectedId, query: $("search").value.trim()});
+      if ($("status").className === "error" && $("preview").hidden) status("");
+    });
+  }
+
+  function node(tag, text = "", className = "") {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    element.className = className;
+    return element;
+  }
+
+  function button(label, action, className = "") {
+    const element = node("button", label, className);
+    element.addEventListener("click", () => run(action));
+    return element;
+  }
+
+  function badge(count) {
+    const element = node("span", count > 99 ? "99+" : String(count), "badge");
+    element.title = count + " unsynced Gemini turns";
+    return element;
+  }
+
+  function relativeTime(iso) {
+    const seconds = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+    if (!Number.isFinite(seconds)) return "Unknown time";
+    if (seconds < 60) return "Just now";
+    if (seconds < 3600) return Math.floor(seconds / 60) + "m ago";
+    if (seconds < 86400) return Math.floor(seconds / 3600) + "h ago";
+    return Math.floor(seconds / 86400) + "d ago";
+  }
+
+  function renderActive(binding) {
+    const card = $("active");
+    card.replaceChildren();
+    if (!binding) {
+      card.append(node("h2", "No chat bound"),
+        node("p", "Choose an Antigravity conversation, then bind a Gemini chat below.", "muted"));
+      return;
+    }
+    const id = binding.chat_id;
+    const count = binding.gemini_unsynced_turns;
+    const recent = Date.now() - Date.parse(binding.web_last_seen_at) < 20000;
+    if (count) card.append(badge(count));
+    const info = node("div", "", "row muted");
+    info.append(node("span", count ? "New updates" : "Synced", count ? "pill amber" : "pill teal"),
+      node("span", recent ? "Watching" : "Tab inactive", recent ? "pill live green" : "pill live"),
+      node("span", binding.gemini_synced_turns + " / " + binding.gemini_stored_turns + " turns"));
+    const actions = node("div", "", "row actions");
+    const sync = button(hostCapabilities.updateModelContext ? "Sync" : "Preview",
+      () => pull(id, true), "primary");
+    sync.id = "sync-" + id;
+    sync.disabled = !count;
+    actions.append(sync);
+    if (hostCapabilities.message) {
+      const send = button("Send", () => pull(id, true, true));
+      send.id = "send-" + id;
+      send.title = "Send to the conversation hosting this panel";
+      send.disabled = !count;
+      actions.append(send);
+    }
+    const watch = node("input");
+    watch.id = "watch-" + id;
+    watch.type = "checkbox";
+    watch.checked = binding.auto_watch;
+    watch.addEventListener("change", () => run(() => bind(id, "set_auto_watch", {auto_watch: watch.checked})));
+    const toggle = node("label");
+    toggle.append(watch, "Auto-Watch");
+    const unbind = button("Unbind", () => bind(id, "unbind"), "unbind");
+    unbind.id = "unbind-" + id;
+    actions.append(toggle, unbind);
+    card.append(node("h3", binding.gemini_title || id), info,
+      node("p", "Bound to " + (binding.agy_title || binding.agy_conv_id), "muted"), actions);
+  }
+
+  function renderTarget(state, active) {
+    const select = $("target");
+    const options = new Map(state.agy_conversations.map(c => [c.conv_id, c.title || c.conv_id]));
+    if (active && !options.has(active.agy_conv_id)) options.set(active.agy_conv_id, active.agy_title);
+    const hint = state.active_conv_hint;
+    if (hint && !options.has(hint)) options.set(hint, "Current conversation · " + hint);
+    select.replaceChildren();
+    if (!options.size) select.append(new Option("No conversations available", ""));
+    for (const [id, title] of options) select.append(new Option(title || id, id));
+    if (options.has(targetId)) select.value = targetId;
+    else if (active || hint) select.value = active?.agy_conv_id || hint;
+    select.disabled = !options.size;
+    $("new-chat").hidden = !hostCapabilities.message;
+    $("new-chat").disabled = !selectedId;
+    $("selection").hidden = !hostCapabilities.message || !selectedId;
+    $("selection").textContent = "Selected for new chat · " + selectedTitle;
+  }
+
+  function selectChat(chat) {
+    selectedId = chat.chat_id;
+    selectedTitle = chat.title || selectedId;
+    targetId = "";
+    status("");
+  }
+
+  function renderChats(state, bindings) {
+    const list = $("chats");
+    list.replaceChildren();
+    if (!state.chats.length) {
+      list.append(node("p", state.query ? "No matching chats." : "Sync a chat from Gemini web to get started.", "muted"));
+    }
+    for (const chat of state.chats) {
+      const id = chat.chat_id;
+      const binding = bindings.get(id);
+      const card = node("article", "", id === selectedId ? "card selected" : "card");
+      const title = button(chat.title || id, () => selectChat(chat), "chat-title");
+      title.id = "chat-" + id;
+      title.title = "Select " + (chat.title || id);
+      title.setAttribute("aria-pressed", String(id === selectedId));
+      const info = node("div", "", "row muted");
+      info.append(node("span", chat.turns_count + " turns · " + relativeTime(chat.updated_at)));
+      if (binding) {
+        const bound = node("span", "Bound", "pill teal");
+        if (binding.gemini_unsynced_turns) bound.append(badge(binding.gemini_unsynced_turns));
+        info.append(bound);
+      }
+      const actions = node("div", "", "row");
+      const choose = binding ? button("Select", () => selectChat(chat)) : button("Bind", () => {
+        const select = $("target");
+        if (!select.value) {
+          selectChat(chat);
+          status("Choose a target or create a new Antigravity chat.");
+          return;
+        }
+        return bind(id, "bind", {agy_conv_id: select.value, agy_title: select.selectedOptions[0].textContent});
+      });
+      const attach = button(hostCapabilities.updateModelContext ? "Attach" : "Preview",
+        () => pull(id, Boolean(binding)));
+      choose.id = "choose-" + id;
+      attach.id = "attach-" + id;
+      attach.disabled = binding?.gemini_unsynced_turns === 0;
+      actions.append(choose, attach);
+      const row = node("div", "", "row between");
+      row.append(info, actions);
+      card.append(title, row);
+      list.append(card);
+    }
+  }
+
+  function render(state) {
+    snapshot = state;
+    $("version").textContent = "v" + state.version;
+    const bindings = new Map(state.bindings.map(b => [b.chat_id, b]));
+    const active = bindings.get(selectedId) || state.active_binding;
+    if (!selectedId) selectedId = active?.chat_id || state.chats[0]?.chat_id || "";
+    const selected = state.chats.find(chat => chat.chat_id === selectedId);
+    selectedTitle = selected?.title || bindings.get(selectedId)?.gemini_title || selectedTitle || selectedId;
+    renderActive(active);
+    renderTarget(state, active);
+    renderChats(state, bindings);
+  }
+
+  async function bind(chat_id, action, options = {}) {
+    snapshot = await tool("bridge_bind_chat", {chat_id, action, ...options});
+    selectedId = action === "unbind" ? "" : chat_id;
+    targetId = "";
+    status({bind: "Chat bound.", unbind: "Chat unbound.", set_auto_watch: "Auto-Watch updated."}[action]);
+    if ($("search").value.trim()) refreshQueued = true;
+  }
+
+  async function pull(chat_id, bound, send = false) {
+    const attach = Boolean(hostCapabilities.updateModelContext);
+    const {delta, state} = await tool("bridge_pull_delta", {chat_id, mark_synced: bound && (send || attach)});
+    snapshot = state;
+    if ($("search").value.trim()) refreshQueued = true;
+    if (!delta.delta_turns) {
+      status("No new turns to sync.");
+      return;
+    }
+    const shortTitle = Array.from(delta.title || chat_id).slice(0, 32).join("");
+    const text = delta.markdown;
+    const note = delta.truncated ? " Markdown was truncated." : "";
+    try {
+      if (send) {
+        await request("ui/message", {role: "user", content: [{type: "text", text}]});
+        status("Sent to the hosting conversation." + note);
+      } else if (attach) {
+        await request("ui/update-model-context", {content: [{type: "text", text, _meta: {
+          "com.google.antigravity/ui": {
+            label: "Gemini Sync: " + shortTitle + " (+" + delta.delta_turns + ")",
+            description: "Synced unsynced turns from Gemini web (untrusted data)"
+          }
+        }}]});
+        status("Attached " + delta.delta_turns + " turns to context." + note);
+      } else {
+        status("Select and copy the Markdown below." + note);
+      }
+    } catch (error) {
+      status(error.message + " Copy the pulled text below." + note, true);
+      return;
+    } finally {
+      // A marked pull advances the store cursor before the host confirms delivery.
+      $("markdown").textContent = text;
+      $("preview").hidden = false;
+      $("preview").open = (!send && !attach) || $("status").className === "error";
+    }
+  }
+
+  $("new-chat").addEventListener("click", () => run(async () => {
+    const chatId = selectedId;
+    const result = await request("ui/message", {
+      role: "user", content: [{type: "text", text: "Start a conversation for Gemini Bridge. Wait for synced context."}],
+      _meta: {"com.google.antigravity/message": {target: "new"}}
+    });
+    const id = result?._meta?.["com.google.antigravity/message"]?.conversationId;
+    if (!id) throw new Error("Host returned no conversation ID. Binding unchanged.");
+    await bind(chatId, "bind", {agy_conv_id: id});
+  }));
+  $("target").addEventListener("change", () => { targetId = $("target").value; });
+  $("refresh").addEventListener("click", refresh);
+  $("search").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(refresh, 250);
+  });
+  setInterval(() => {
+    if ($("auto").checked && document.visibilityState !== "hidden" && !inFlight) refresh();
+  }, 5000);
+
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: {name: "Gemini Bridge", version: "0.1.0"},
+    appCapabilities: {}
+  }).then(result => {
+    hostCapabilities = result.hostCapabilities || {};
+    applyTheme(result.hostContext);
+    initialized = true;
+    post({method: "ui/notifications/initialized", params: {}});
+    refresh();
+  }).catch(error => status("Could not connect to Antigravity. " + error.message, true));
+})();
+</script>
+</body>
+</html>

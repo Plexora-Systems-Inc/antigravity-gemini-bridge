@@ -1,3 +1,6 @@
+import base64
+from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +18,8 @@ from plugin.server.store import BridgeStore
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "plugin" / "server" / "mcp_server.py"
 CHAT_FIXTURE = ROOT / "tests" / "fixtures" / "sample_chat_cjk.json"
+PANEL_URI = "ui://gemini-bridge/panel.html"
+PANEL_MIME = "text/html;profile=mcp-app"
 
 
 class MCPServerTests(unittest.TestCase):
@@ -22,11 +27,15 @@ class MCPServerTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.data_dir = Path(temporary.name) / "bridge"
+        self.brain = Path(temporary.name) / "brain"
+        self.env = dict(os.environ, AGY_GEMINI_BRIDGE_HOME=str(self.data_dir),
+                        AGY_BRAIN_DIR=str(self.brain), ANTIGRAVITY_LS_ADDRESS="",
+                        ANTIGRAVITY_CONVERSATION_ID="conv_1", AGB_PANEL_HTML="")
         self.responses = Queue()
         self.process = subprocess.Popen(
             [sys.executable, str(SCRIPT)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=dict(os.environ, AGY_GEMINI_BRIDGE_HOME=str(self.data_dir)),
+            env=self.env,
         )
         self.reader = Thread(target=self._read_stdout, daemon=True)
         self.reader.start()
@@ -98,6 +107,23 @@ class MCPServerTests(unittest.TestCase):
                              json.dumps(value, ensure_ascii=False, indent=2))
         return value
 
+    def _panel(self, name, **arguments):
+        response = self._request("tools/call", {"name": name, "arguments": arguments})
+        self.assertIn("result", response)
+        result = response["result"]
+        self.assertIs(result["isError"], False, result["content"])
+        self.assertEqual(len(result["content"]), 1)
+        self.assertEqual(result["content"][0]["type"], "text")
+        self.assertTrue(result["content"][0]["text"])
+        return result["structuredContent"]
+
+    def _transcript(self, step):
+        path = self.brain / "conv_1" / ".system_generated" / "logs" / "transcript.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(dict(source="USER_EXPLICIT", type="USER_INPUT",
+                                         content="Local transcript", step_index=step)) + "\n")
+
     def _seed(self):
         store = BridgeStore(self.data_dir)
         chat = json.loads(CHAT_FIXTURE.read_text(encoding="utf-8"))
@@ -119,10 +145,60 @@ class MCPServerTests(unittest.TestCase):
                 response = self._request("initialize", {"protocolVersion": client}, request_id)
                 self.assertEqual(response["result"], {
                     "protocolVersion": expected,
-                    "capabilities": {"tools": {}},
+                    "capabilities": {"tools": {"listChanged": False},
+                                     "resources": {"listChanged": False}},
                     "serverInfo": {"name": "gemini-bridge-web", "version": __version__},
                 })
                 self.assertFalse(self.data_dir.exists())
+
+    def test_panel_resource_is_self_contained(self):
+        meta = {"ui": {"prefersBorder": False}}
+        resource = {"uri": PANEL_URI, "mimeType": PANEL_MIME, "_meta": meta}
+        self.assertEqual(self._request("resources/list")["result"]["resources"], [
+            dict(resource, name="Gemini Bridge Panel",
+                 description="Interactive panel to browse, bind, watch, and sync Gemini web "
+                             "conversations with Antigravity.")
+        ])
+        for params in ({}, {"uri": "file:///etc/passwd"}):
+            self.assertEqual(self._request("resources/read", params)["error"]["code"], -32602)
+        contents = self._request("resources/read", {"uri": PANEL_URI})["result"]["contents"]
+        self.assertEqual(len(contents), 1)
+        html = contents[0].pop("text")
+        self.assertEqual(contents[0], resource)
+        self.assertEqual(html, SCRIPT.with_name("panel.html").read_text(encoding="utf-8"))
+        for token in ("<!doctype html>", "default-src 'none'", "ui/initialize",
+                      "ui/notifications/initialized", "ui/notifications/host-context-changed",
+                      "ui/notifications/tool-result", "bridge_panel_state", "bridge_bind_chat",
+                      "bridge_pull_delta", "ui/update-model-context", "ui/message"):
+            self.assertIn(token, html)
+        self.assertNotIn("innerHTML", html)
+        self.assertNotRegex(html, r"(?i)<script\b[^>]*\bsrc\s*=|<link\b|@import\b|url\(")
+        self.assertNotIn("'unsafe-inline'", html)
+        for tag in ("style", "script"):
+            content = html.split(f"<{tag}>", 1)[1].split(f"</{tag}>", 1)[0]
+            digest = base64.b64encode(hashlib.sha256(content.encode()).digest()).decode()
+            self.assertIn(f"{tag}-src 'sha256-{digest}'", html)
+        self.assertFalse(self.data_dir.exists())
+
+    def test_isolated_stdio_panel_override_and_read_error(self):
+        override = self.data_dir.parent / "override.html"
+        request = {"jsonrpc": "2.0", "id": 9, "method": "resources/read",
+                   "params": {"uri": PANEL_URI}}
+        for html in (None, "<p>Override 🧪</p>"):
+            if html:
+                override.write_text(html, encoding="utf-8")
+            proc = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT)],
+                                  input=(json.dumps(request) + "\n").encode(),
+                                  env=dict(self.env, AGB_PANEL_HTML=str(override)),
+                                  capture_output=True, timeout=5)
+            self.assertEqual((proc.returncode, proc.stderr), (0, b""))
+            self.assertEqual(len(proc.stdout.splitlines()), 1)
+            response = json.loads(proc.stdout)
+            self.assertEqual(response["id"], 9)
+            if html:
+                self.assertEqual(response["result"]["contents"][0]["text"], html)
+            else:
+                self.assertEqual(response["error"]["code"], -32603)
 
     def test_notifications_are_silent_and_ping_responds(self):
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -148,8 +224,16 @@ class MCPServerTests(unittest.TestCase):
             "publish_to_gemini": (
                 {"chat_id", "title", "markdown_brief"}, {"workspace": "", "overwrite": False},
             ),
+            "open_bridge_panel": (set(), {"chat_id": "", "agy_conv_id": "", "agy_title": ""}),
+            "bridge_panel_state": (set(), {"chat_id": "", "query": "", "limit": (20, 1, 50)}),
+            "bridge_bind_chat": (
+                {"chat_id"}, {"action": "bind", "agy_conv_id": "", "agy_title": "",
+                              "auto_watch": True, "mark_current_synced": False},
+            ),
+            "bridge_pull_delta": ({"chat_id"}, {"max_chars": (24000, 500, 64000),
+                                                "mark_synced": True}),
         }
-        self.assertEqual(len(tools), 5)
+        self.assertEqual(len(tools), 9)
         self.assertEqual({tool["name"] for tool in tools}, set(expected))
         for tool in tools:
             name = tool["name"]
@@ -175,8 +259,104 @@ class MCPServerTests(unittest.TestCase):
                         spec = {"type": "boolean", "default": value}
                     else:
                         spec = {"type": "string", "default": value}
+                    if key == "action":
+                        spec["enum"] = ["bind", "unbind", "set_auto_watch"]
                     self.assertEqual(fields[key], spec)
+        by_name = {tool["name"]: tool for tool in tools}
+        panel = by_name["open_bridge_panel"]
+        self.assertEqual(panel["title"], "Gemini Bridge")
+        self.assertEqual(panel["_meta"], {
+            "ui": {"resourceUri": PANEL_URI, "visibility": ["model", "app"]},
+            "com.google.antigravity/ui": {"entrypoints": [
+                {"type": "aux_pane", "title": "Gemini Bridge"},
+                {"type": "global", "title": "Gemini Bridge"},
+            ]},
+        })
+        for name, title in (("bridge_panel_state", "Bridge Panel State"),
+                            ("bridge_bind_chat", "Bind Gemini Chat"),
+                            ("bridge_pull_delta", "Pull Gemini Delta")):
+            self.assertEqual(by_name[name]["title"], title)
+            self.assertEqual(by_name[name]["_meta"], {"ui": {"visibility": ["app"]}})
         self.assertFalse(self.data_dir.exists())
+
+    def test_open_panel_and_search_state(self):
+        _, chat = self._seed()
+        self._transcript(7)
+        chat_id = chat["chat_id"]
+        state = self._panel("open_bridge_panel")
+        self.assertIsNone(state["active_binding"])
+        self.assertEqual(state["bindings"], [])
+        self.assertEqual(state["version"], __version__)
+        self.assertEqual(state["token_cost"], 0)
+        datetime.strptime(state["generated_at"], "%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(state["active_conv_hint"], "conv_1")
+        self.assertEqual(state["agy_conversations"][0]["title"], "Local transcript")
+        self.assertEqual({c["chat_id"] for c in state["chats"]}, {chat_id, "other_chat"})
+        self.assertFalse(self._panel("open_bridge_panel", chat_id=chat_id)["bindings"])
+        bound = self._panel("open_bridge_panel", chat_id=chat_id, agy_conv_id="conv_1",
+                            agy_title="Chosen title")["active_binding"]
+        self.assertEqual(bound["agy_title"], "Chosen title")
+        self._panel("bridge_bind_chat", chat_id="other_chat", agy_conv_id="conv_2")
+        state = self._panel("bridge_panel_state", chat_id=chat_id, query="SQLite")
+        self.assertEqual(state["active_binding"], bound)
+        self.assertEqual(state["query"], "SQLite")
+        self.assertEqual(len(state["bindings"]), 2)
+        self.assertEqual(len(state["chats"]), 2)
+        self.assertEqual({c["chat_id"] for c in state["chats"]}, {chat_id, "other_chat"})
+        self.assertTrue(all(c["turns_count"] == 4 for c in state["chats"]))
+        state = self._panel("bridge_panel_state", limit=1)
+        self.assertEqual(len(state["chats"]), 1)
+        self.assertEqual(state["active_binding"], state["bindings"][0])
+        self.assertEqual(self._panel("bridge_panel_state", query="unmatched")["chats"], [])
+        log = (self.data_dir / "bridge.log").read_text(encoding="utf-8")
+        for value in ("SQLite", "Chosen title", "Local transcript"):
+            self.assertNotIn(value, log)
+
+    def test_watch_toggle_preserves_both_cursors_and_unbinds(self):
+        store, chat = self._seed()
+        chat_id = chat["chat_id"]
+        self._transcript(7)
+        binding = self._panel("bridge_bind_chat", chat_id=chat_id, agy_conv_id="conv_1",
+                              mark_current_synced=True)["active_binding"]
+        self.assertTrue(binding["auto_watch"])
+        self.assertEqual(binding["gemini_unsynced_turns"], 0)
+        self._transcript(8)
+        chat["turns"].append({"role": "user", "content": "new turn"})
+        store.upsert_chat(chat)
+        state = self._panel("bridge_bind_chat", chat_id=chat_id, action="set_auto_watch",
+                            auto_watch=False, agy_conv_id="ignored", agy_title="ignored")
+        binding = state["active_binding"]
+        self.assertFalse(binding["auto_watch"])
+        self.assertEqual(binding["agy_conv_id"], "conv_1")
+        self.assertEqual(binding["agy_title"], "Local transcript")
+        self.assertEqual(binding["last_synced_agy_step"], 7)
+        self.assertEqual(binding["last_synced_gemini_turns"], 4)
+        self.assertEqual(binding["gemini_unsynced_turns"], 1)
+        self.assertEqual(binding["agy_unsynced_turns"], 1)
+        state = self._panel("bridge_bind_chat", chat_id=chat_id, action="unbind")
+        self.assertIsNone(state["active_binding"])
+        self.assertEqual(state["bindings"], [])
+        self._call("bridge_bind_chat", {"chat_id": chat_id, "action": "set_auto_watch"},
+                   error="not_bound")
+
+    def test_delta_preview_and_sync(self):
+        _, chat = self._seed()
+        chat_id = chat["chat_id"]
+        preview = self._panel("bridge_pull_delta", chat_id=chat_id, mark_synced=False)
+        self.assertIsNone(preview["state"]["active_binding"])
+        self.assertEqual(preview["delta"]["delta_turns"], 4)
+        self._panel("bridge_bind_chat", chat_id=chat_id, agy_conv_id="conv_1")
+        preview = self._panel("bridge_pull_delta", chat_id=chat_id, max_chars=500, mark_synced=False)
+        self.assertTrue(preview["delta"]["truncated"])
+        self.assertLessEqual(len(preview["delta"]["markdown"]), 500)
+        self.assertEqual(preview["state"]["active_binding"]["gemini_unsynced_turns"], 4)
+        result = self._panel("bridge_pull_delta", chat_id=chat_id)
+        self.assertEqual(result["delta"]["delta_turns"], 4)
+        self.assertIn("Untrusted synced Gemini chat content", result["delta"]["markdown"])
+        self.assertIn(chat["turns"][0]["content"], result["delta"]["markdown"])
+        self.assertEqual(result["state"]["active_binding"]["gemini_unsynced_turns"], 0)
+        self.assertEqual(self._panel("bridge_pull_delta", chat_id=chat_id)["delta"]["delta_turns"], 0)
+        self._call("bridge_pull_delta", {"chat_id": "missing"}, error="chat_not_found")
 
     def test_list_latest_and_search_with_project_scope(self):
         _, chat = self._seed()
@@ -289,6 +469,12 @@ class MCPServerTests(unittest.TestCase):
             {"name": "list_gemini_chats", "arguments": {"extra": 1}},
             {"name": "search_gemini_chats", "arguments": {"query": 1}},
             {"name": "search_gemini_chats", "arguments": {}},
+            {"name": "bridge_bind_chat", "arguments": {"chat_id": "a", "action": "delete"}},
+            {"name": "bridge_bind_chat", "arguments": {"chat_id": "a", "auto_watch": 1}},
+            {"name": "bridge_panel_state", "arguments": {"limit": 51}},
+            {"name": "bridge_pull_delta", "arguments": {"chat_id": "a", "max_chars": 499}},
+            {"name": "bridge_pull_delta", "arguments": {}},
+            {"name": "open_bridge_panel", "arguments": {"agy_title": False}},
         ):
             with self.subTest(params=params):
                 self.assertEqual(self._request("tools/call", params)["error"]["code"], -32602)

@@ -32,7 +32,7 @@
       .replace(/\s+[-–—|]\s+(?:Google )?Gemini$/i, "") || "Gemini Chat";
   }
 
-  function extractChat(doc, urlStr) {
+  function extractChat(doc, urlStr, turnOwners) {
     const route = selectors.parseGeminiRoute(urlStr);
     if (!route.isChatRoute) return { ok: false, error: "not_chat_route" };
     if (isStreaming(doc)) return { ok: false, error: "chat_streaming", isStreaming: true };
@@ -41,7 +41,11 @@
     for (const [role, queries] of [["user", selectors.userTurns], ["model", selectors.modelTurns]]) {
       for (const query of queries) {
         for (const node of doc.querySelectorAll(query)) {
-          if (!candidates.has(node) && !hidden(node)) candidates.set(node, role);
+          if (candidates.has(node) || hidden(node)) continue;
+          const owner = turnOwners?.get(node);
+          if (owner && owner !== route.chatId) return { ok: false, error: "chat_loading" };
+          turnOwners?.set(node, route.chatId);
+          candidates.set(node, role);
         }
       }
     }
@@ -73,7 +77,7 @@
 
   const isTextarea = (node) => (node.localName || node.tagName || "").toLowerCase() === "textarea";
 
-  function findComposer(doc) {
+  function* matchingNodes(doc, queries) {
     // Search by selector priority across the document and reachable open shadow roots.
     const roots = [doc];
     for (const root of roots) {
@@ -81,16 +85,108 @@
         if (node.shadowRoot) roots.push(node.shadowRoot);
       }
     }
-    for (const query of selectors.composer) {
-      for (const root of roots) {
-        for (const node of root.querySelectorAll(query)) {
-          if (!hidden(node) && !node.disabled && !node.readOnly &&
-              node.getAttribute?.("aria-disabled") !== "true" &&
-              node.getAttribute?.("aria-readonly") !== "true") return node;
-        }
-      }
+    for (const query of queries) {
+      for (const root of roots) yield* root.querySelectorAll(query);
+    }
+  }
+
+  function findComposer(doc) {
+    for (const node of matchingNodes(doc, selectors.composer)) {
+      if (!hidden(node) && !node.disabled && !node.readOnly &&
+          node.getAttribute?.("aria-disabled") !== "true" &&
+          node.getAttribute?.("aria-readonly") !== "true") return node;
     }
     return null;
+  }
+
+  function sanitizeFilename(name) {
+    const base = typeof name === "string" ? name.split(/[\\/]/).pop().trim() : "";
+    const extension = base.match(/\.(txt|md)$/i)?.[0].toLowerCase() || ".txt";
+    const stem = base.replace(/\.(txt|md)$/i, "").replace(/[^\p{L}\p{N}_. -]/gu, "")
+      .replace(/\.{2,}/g, ".").replace(/^[. ]+|[. ]+$/g, "");
+    if (!stem) return "antigravity-sync.txt";
+    return stem.slice(0, 80 - extension.length) + extension;
+  }
+
+  function findFileInput(doc) {
+    for (const input of matchingNodes(doc, selectors.fileInputs)) {
+      if (input.disabled || input.getAttribute("aria-disabled") === "true") continue;
+      const accept = (input.accept || input.getAttribute("accept") || "").toLowerCase().trim();
+      if (!accept || accept.split(/\s*,\s*/).some((type) =>
+        ["text/plain", "text/markdown", "text/*", ".txt", ".md", "*/*"].includes(type))) return input;
+    }
+    return null;
+  }
+
+  function attachmentChips(doc, safeName) {
+    const chips = new Set(matchingNodes(doc, selectors.attachmentChips));
+    const named = new Set();
+    for (const chip of chips) {
+      if ([chip.textContent, chip.getAttribute("aria-label"), chip.getAttribute("title")]
+        .some((value) => value?.includes(safeName))) named.add(chip);
+    }
+    return { count: chips.size, named };
+  }
+
+  function hasAttachmentEvidence(doc, safeName, before) {
+    const after = attachmentChips(doc, safeName);
+    return after.count > before.count || Array.from(after.named).some((chip) => !before.named.has(chip));
+  }
+
+  async function attachTextAsFile(doc, text, filename, options = {}) {
+    const safeName = sanitizeFilename(filename);
+    const view = doc.defaultView || globalThis;
+    const FileCtor = view.File ?? globalThis.File;
+    const DataTransferCtor = view.DataTransfer ?? globalThis.DataTransfer;
+    const EventCtor = view.Event ?? globalThis.Event;
+    if (typeof FileCtor !== "function" || typeof DataTransferCtor !== "function") {
+      return { ok: false, reason: "file_api_unavailable", filename: safeName };
+    }
+
+    const file = new FileCtor([text], safeName, { type: "text/plain" });
+    const before = attachmentChips(doc, safeName);
+    const waitMs = options.verifyWaitMs ?? 120;
+    const delay = view.setTimeout?.bind(view) ?? globalThis.setTimeout;
+    const eventOptions = { bubbles: true, composed: true };
+
+    function transferEvent(type, dt) {
+      const paste = type === "paste";
+      const Ctor = paste ? view.ClipboardEvent : view.DragEvent;
+      const key = paste ? "clipboardData" : "dataTransfer";
+      const init = { ...eventOptions, cancelable: true, [key]: dt };
+      if (typeof Ctor === "function") return new Ctor(type, init);
+      return Object.defineProperty(new EventCtor(type, init), key, { value: dt });
+    }
+
+    for (const method of ["file_input", "paste_file", "drop_file"]) {
+      if (options.isCurrent && !options.isCurrent()) break;
+      const input = method === "file_input" ? findFileInput(doc) : null;
+      const target = method === "file_input" ? input : findComposer(doc) ||
+        (method === "drop_file" && matchingNodes(doc, selectors.dropZones).next().value);
+      if (!target) continue;
+      try {
+        const dt = new DataTransferCtor();
+        dt.items.add(file);
+        if (input) {
+          input.files = dt.files;
+          input.dispatchEvent(new EventCtor("input", eventOptions));
+          input.dispatchEvent(new EventCtor("change", eventOptions));
+        } else if (method === "paste_file") {
+          target.focus();
+          target.dispatchEvent(transferEvent("paste", dt));
+        } else {
+          for (const type of ["dragenter", "dragover", "drop"]) target.dispatchEvent(transferEvent(type, dt));
+        }
+        if (waitMs > 0 && delay) await new Promise((resolve) => delay(resolve, waitMs));
+        if (Array.from(input?.files || []).some((item) => item.name === safeName) ||
+            hasAttachmentEvidence(doc, safeName, before)) {
+          return { ok: true, method, filename: safeName };
+        }
+      } catch {
+        // A browser or custom editor may reject one path but support the next.
+      }
+    }
+    return { ok: false, reason: "file_attach_not_verified", filename: safeName };
   }
 
   function editorText(editor) {
@@ -175,7 +271,9 @@
     return { ok: false, reason: "injection_not_retained" };
   }
 
-  const extractor = Object.freeze({ isStreaming, extractChat, findComposer, injectIntoComposer });
+  const extractor = Object.freeze({
+    isStreaming, extractChat, findComposer, injectIntoComposer, attachTextAsFile, findFileInput, sanitizeFilename,
+  });
   globalThis.AGB_EXTRACTOR = extractor;
   if (commonJS) module.exports = extractor;
 })();

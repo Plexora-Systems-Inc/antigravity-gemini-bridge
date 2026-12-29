@@ -150,7 +150,7 @@ class MockElement extends MockNode {
 function matchesSimple(node, part) {
   const name = /^[\w*-]+/.exec(part)?.[0];
   if (name && name !== "*" && node.localName !== name) return false;
-  for (const [, cls] of part.matchAll(/\.([\w-]+)/g)) {
+  for (const [, cls] of part.replace(/\[[^\]]*\]/g, "").matchAll(/\.([\w-]+)/g)) {
     if (!node.className.split(/\s+/).includes(cls)) return false;
   }
   for (const [, key, operator, value] of part.matchAll(/\[([\w-]+)(?:(\*?=)"([^"]*)")?\]/g)) {
@@ -287,6 +287,32 @@ test("service worker validates sender, actions, IDs and outbox confirmation", ()
   for (const part of ["install.sh", "install.ps1", "--ext-id"]) assert.ok(missing.error.message.includes(part));
   assert.equal(worker.mapNativeError("Native host has exited.").error.code, "native_host_disconnected");
   assert.equal(worker.mapNativeError(new Error("Unexpected error")).error.message, "Unexpected error");
+});
+
+test("worker scopes status, pull and confirmed acknowledgments to the sender chat", () => {
+  const validate = (message) => worker.validateBridgeRequest(message, sender.url);
+  const ack = { action: "ack_agy_sync", chat_id: "abc", to_step: -1, userConfirmed: true };
+  for (const action of ["get_sync_status", "pull_agy_delta", "ack_agy_sync"]) {
+    const message = { ...ack, action };
+    assert.deepEqual(validate(message).payload, {
+      protocol_version: 1, action, chat_id: "abc", ...(action === ack.action && { to_step: -1 }),
+    });
+    assert.equal(validate({ ...message, chat_id: "other" }).error.code, "chat_id_mismatch");
+    assert.equal(validate({ ...message, chat_id: "../abc" }).error.code, "invalid_chat_id");
+    assert.equal(worker.validateBridgeRequest(message, gemini + "/app").ok, true);
+  }
+  for (const to_step of [-2, 1.5, "3", undefined]) {
+    assert.equal(validate({ ...ack, to_step }).error.code, "invalid_to_step");
+  }
+  for (const userConfirmed of [undefined, false, "true"]) {
+    assert.equal(validate({ ...ack, userConfirmed }).error.code, "confirmation_required");
+  }
+  assert.equal(validate({ ...ack, brief_id: "NUL" }).error.code, "invalid_brief_id");
+  assert.deepEqual(validate({ ...ack, brief_id: null }).payload, validate(ack).payload);
+  assert.equal(validate({ ...ack, brief_id: "brief-1" }).payload.brief_id, "brief-1");
+  const upsert = { action: "upsert_chat", chat: { chat_id: "abc" } };
+  assert.equal(validate({ ...upsert, auto_watch: true }).payload.auto_watch, true);
+  assert.equal(validate({ ...upsert, auto_watch: "true" }).payload.auto_watch, undefined);
 });
 
 test("classic service worker registers synchronously and forwards async replies and errors", () => {
@@ -478,6 +504,86 @@ test("composer refuses partial retention even when the distinctive tail matches"
     { ok: false, reason: "injection_not_retained" });
 });
 
+function uploadDocument(...nodes) {
+  const doc = new MockDocument(...nodes);
+  Object.assign(doc.defaultView, {
+    Event: MockEvent, ClipboardEvent: MockEvent, DragEvent: MockEvent,
+    File: class extends Blob {
+      constructor(parts, name, options) { super(parts, options); this.name = name; }
+    },
+    DataTransfer: class {
+      files = [];
+      items = { add: (file) => this.files.push(file) };
+    },
+    setTimeout: (fn) => queueMicrotask(fn),
+  });
+  return doc;
+}
+
+test("file names stay safe and bounded with a text or Markdown extension", () => {
+  assert.equal(extractor.sanitizeFilename(""), "antigravity-sync.txt");
+  assert.equal(extractor.sanitizeFilename("notes.md"), "notes.md");
+  const name = extractor.sanitizeFilename("../bad\\path:<x>?" + "a".repeat(100) + ".html");
+  assert.doesNotMatch(name, /[\\/:<>?]/);
+  assert.match(name, /\.txt$/);
+  assert.ok(name.length <= 80);
+});
+
+test("file input prefers an enabled text upload in nested open roots and dispatches both events", async () => {
+  const host = el("gemini-shell", {});
+  const root = host.attachShadow({ mode: "open" }).appendChild(el("gemini-input", {})).attachShadow({ mode: "open" });
+  const input = root.appendChild(el("input", { type: "file", accept: "image/png, .txt" }));
+  const disabled = el("input", { type: "file" });
+  disabled.disabled = true;
+  const doc = uploadDocument(disabled, el("input", { type: "file", accept: "image/*" }), host);
+  const events = [];
+  for (const type of ["input", "change"]) {
+    input.addEventListener(type, (event) => events.push([type, event.bubbles, event.composed]));
+  }
+  assert.equal(extractor.findFileInput(doc), input);
+  assert.deepEqual(await extractor.attachTextAsFile(doc, "Δ notes", "sync.txt", { verifyWaitMs: 0 }),
+    { ok: true, method: "file_input", filename: "sync.txt" });
+  assert.deepEqual(events, [["input", true, true], ["change", true, true]]);
+  assert.equal(input.files[0].name, "sync.txt");
+  assert.equal(await input.files[0].text(), "Δ notes");
+});
+
+test("file paste verifies a named preview in an open shadow root", async () => {
+  const editor = el("textarea", {});
+  const host = el("gemini-shell", {});
+  const chip = host.attachShadow({ mode: "open" }).appendChild(el("div", { class: "file-preview" }));
+  const doc = uploadDocument(editor, host);
+  editor.addEventListener("paste", (event) => chip.setAttribute("title", event.clipboardData.files[0].name));
+  assert.deepEqual(await extractor.attachTextAsFile(doc, "notes", "sync.md"),
+    { ok: true, method: "paste_file", filename: "sync.md" });
+  assert.equal(editor.focused, true);
+});
+
+test("file drop uses the drop zone and requires new preview evidence", async () => {
+  const form = el("form", {});
+  const doc = uploadDocument(form);
+  const events = [];
+  for (const type of ["dragenter", "dragover", "drop"]) {
+    form.addEventListener(type, (event) => {
+      events.push([type, event.dataTransfer.files[0].name]);
+      if (type === "drop") form.append(el("uploader-file-preview", {}));
+    });
+  }
+  assert.equal((await extractor.attachTextAsFile(doc, "notes", "sync.txt")).method, "drop_file");
+  assert.deepEqual(events, [["dragenter", "sync.txt"], ["dragover", "sync.txt"], ["drop", "sync.txt"]]);
+});
+
+test("file attachment reports ignored events and unavailable browser APIs", async () => {
+  const input = el("input", { type: "file" });
+  input.addEventListener("change", () => { input.files = []; });
+  const doc = uploadDocument(input, el("textarea", {}), el("div", { class: "file-preview" }, "old.txt"));
+  assert.deepEqual(await extractor.attachTextAsFile(doc, "notes", "sync.txt"),
+    { ok: false, reason: "file_attach_not_verified", filename: "sync.txt" });
+  doc.defaultView.DataTransfer = false;
+  assert.deepEqual(await extractor.attachTextAsFile(doc, "notes", "sync.txt"),
+    { ok: false, reason: "file_api_unavailable", filename: "sync.txt" });
+});
+
 test("navigation generations reject stale results even after returning to the original chat", () => {
   const guard = createGenerationGuard(chatUrl("alpha"));
   const alpha = guard.capture();
@@ -502,13 +608,29 @@ function mountOverlay(doc, { platform = "Linux" } = {}) {
   const window = new MockNode(0);
   window.location = { href: chatUrl("abc") };
   window.navigation = new MockNode(0);
-  window.setTimeout = () => 1;
-  window.clearTimeout = () => {};
-  window.setInterval = () => 1;
+  const timers = new Map();
+  const intervals = new Map();
+  let onMutation;
+  window.setTimeout = (fn, delay) => {
+    const timer = { fn, delay };
+    timers.set(timer, delay);
+    return timer;
+  };
+  window.clearTimeout = (timer) => timers.delete(timer);
+  window.setInterval = (fn, delay) => intervals.set(delay, fn);
+  function flushMutations() {
+    onMutation();
+    onMutation();
+    for (const timer of [...timers.keys()]) {
+      if (timer.delay >= 5000) continue;
+      timers.delete(timer);
+      timer.fn();
+    }
+  }
   const context = {
     document: doc,
     window,
-    MutationObserver: class { observe() {} },
+    MutationObserver: class { constructor(fn) { onMutation = fn; } observe() {} },
     navigator: { platform, clipboard: { async writeText(text) { copied.push(text); } } },
     chrome: { runtime: { sendMessage(message, answer) { requests.push({ message, answer }); } } },
     AGB_SELECTORS: selectors,
@@ -535,7 +657,12 @@ function mountOverlay(doc, { platform = "Linux" } = {}) {
   const shadow = capturedShadow;
   assert.ok(shadow);
   const [sync, force, update] = shadow.querySelectorAll("button");
-  return { window, requests, copied, sync, force, update, toast: shadow.querySelectorAll('[role="status"]')[0] };
+  const find = (selector) => shadow.querySelectorAll(selector)[0];
+  return {
+    window, requests, copied, sync, force, update, toast: find('[role="status"]'),
+    status: find(".agy-status"), badge: find(".badge"), label: find(".agy-title"), dot: find(".dot"),
+    poll: () => intervals.get(5000)(), flushMutations,
+  };
 }
 
 const settle = () => new Promise(setImmediate);
@@ -547,8 +674,7 @@ const click = (button) => button.dispatchEvent(new MockEvent("click"));
 test("overlay ignores untrusted synthetic button clicks", async () => {
   const doc = new MockDocument(el("user-query", {}, "A chat"));
   const { requests, sync, force, update } = mountOverlay(doc);
-  requests.shift().answer(pending("abc"));
-  await settle();
+  await legacyBrief(requests);
   assert.equal(update.hidden, false);
   for (const button of [sync, force, update]) {
     button.dispatchEvent(new MockEvent("click", { isTrusted: false }));
@@ -560,8 +686,7 @@ test("overlay clears a badge immediately on navigation and ignores late outbox a
   const doc = new MockDocument(el("user-query", {}, "A chat"));
   const { window, requests, sync, force, update, toast } = mountOverlay(doc);
   assert.equal(update.hidden, true);
-  requests.shift().answer(pending("abc"));
-  await settle();
+  await legacyBrief(requests);
   assert.equal(update.hidden, false);
 
   click(sync);
@@ -590,7 +715,7 @@ test("overlay clears a badge immediately on navigation and ignores late outbox a
 test("overlay only force replaces a blocked capture after an explicit second click", async () => {
   const doc = new MockDocument(el("user-query", {}, "A chat"));
   const { requests, sync, force, toast } = mountOverlay(doc);
-  requests.shift().answer({ ok: true, exists: false });
+  requests.shift().answer(statusReply({ bound: false }));
   assert.equal(force.hidden, true);
 
   click(sync);
@@ -614,8 +739,7 @@ test("overlay only force replaces a blocked capture after an explicit second cli
 
 test("overlay copies a failed injection without acknowledging delivery", async () => {
   const { requests, copied, update, toast } = mountOverlay(new MockDocument(), { platform: "macOS" });
-  requests.shift().answer(pending("abc"));
-  await settle();
+  await legacyBrief(requests);
   click(update);
   await settle();
   assert.deepEqual(copied, ["An update"]);
@@ -628,8 +752,7 @@ test("overlay acknowledges a verified composer insertion and retries a failed ac
   const editor = el("textarea", {});
   editor.value = "My draft";
   const { requests, copied, update } = mountOverlay(new MockDocument(editor));
-  requests.shift().answer(pending("abc"));
-  await settle();
+  await legacyBrief(requests);
   click(update);
   const first = requests.shift();
   assert.equal(editor.value, "My draft\n\n---\n\nAn update");
@@ -647,4 +770,259 @@ test("overlay acknowledges a verified composer insertion and retries a failed ac
   await settle();
   assert.equal(update.hidden, true);
   assert.deepEqual(copied, []);
+});
+
+function statusReply(overrides = {}) {
+  return {
+    ok: true, chat_id: "abc", bound: true, agy_conv_id: "conv", agy_title: "Project <Alpha>",
+    agy_short_title: "Alpha", agy_badge_count: 3, auto_watch: false, has_outbox: false,
+    gemini_stored_turns: 1, ...overrides,
+  };
+}
+
+function nextRequest(requests, action) {
+  const request = requests.shift();
+  assert.equal(request?.message.action, action);
+  assert.equal(request.message.chat_id ?? request.message.chat.chat_id, "abc");
+  return request;
+}
+
+async function legacyBrief(requests) {
+  nextRequest(requests, "get_sync_status").answer({ ok: false, error: { code: "invalid_action" } });
+  await settle();
+  nextRequest(requests, "get_outbox").answer(pending("abc"));
+  await settle();
+}
+
+const delta = {
+  ok: true, has_delta: true, chat_id: "abc", agy_conv_id: "conv", brief_id: "brief-2",
+  to_step: 12, markdown: "# Review this", filename: "update.txt",
+};
+
+async function startPull(ui) {
+  click(ui.sync);
+  const upsert = nextRequest(ui.requests, "upsert_chat");
+  assert.equal(upsert.message.auto_watch, undefined);
+  upsert.answer({ ok: true, status: "updated" });
+  await settle();
+  return nextRequest(ui.requests, "pull_agy_delta");
+}
+
+test("bound status shows the short title, full tooltip and capped badge until verified attachment is acknowledged", async () => {
+  const input = el("input", { type: "file" });
+  const ui = mountOverlay(uploadDocument(el("user-query", {}, "Hello"), input));
+  nextRequest(ui.requests, "get_sync_status").answer(statusReply({ agy_badge_count: 101 }));
+  await settle();
+  assert.equal(ui.status.hidden, false);
+  assert.equal(ui.label.textContent, "AGY: Alpha");
+  assert.equal(ui.label.getAttribute("title"), "Project <Alpha>");
+  assert.equal(ui.badge.hidden, false);
+  assert.equal(ui.badge.textContent, "99+");
+  assert.equal(ui.dot.dataset.state, "waiting");
+  assert.equal(ui.update.hidden, true);
+  (await startPull(ui)).answer(delta);
+  await settle();
+  assert.equal(input.files[0].name, "update.txt");
+  assert.equal(await input.files[0].text(), delta.markdown);
+  const ack = nextRequest(ui.requests, "ack_agy_sync");
+  assert.deepEqual({ ...ack.message }, {
+    action: "ack_agy_sync", chat_id: "abc", to_step: 12, brief_id: "brief-2", userConfirmed: true,
+  });
+  assert.equal(ui.badge.hidden, false);
+  ui.poll();
+  const stale = nextRequest(ui.requests, "get_sync_status");
+  ack.answer({ ok: true, status: "acked", chat_id: "abc" });
+  await settle();
+  stale.answer(statusReply());
+  await settle();
+  assert.equal(ui.badge.hidden, true);
+  assert.equal(ui.dot.dataset.state, "synced");
+  assert.equal(ui.toast.textContent, "Synced & attached update.txt. Review and press Enter to send.");
+  assert.deepEqual(ui.copied, []);
+});
+
+test("bound outbox with no badge retries a transient ack failure without attaching twice", async () => {
+  const input = el("input", { type: "file" });
+  let attachments = 0;
+  input.addEventListener("change", () => attachments++);
+  const ui = mountOverlay(uploadDocument(el("user-query", {}, "Hello"), input));
+  nextRequest(ui.requests, "get_sync_status").answer(statusReply({
+    agy_badge_count: 0, has_outbox: true, outbox_brief_id: delta.brief_id,
+  }));
+  await settle();
+  assert.equal(ui.update.hidden, true);
+  (await startPull(ui)).answer(delta);
+  await settle();
+  const first = nextRequest(ui.requests, "ack_agy_sync");
+  first.answer({ ok: false, error: { message: "Host disconnected" } });
+  await settle();
+  assert.match(ui.toast.textContent, /retry/i);
+  click(ui.sync);
+  nextRequest(ui.requests, "upsert_chat").answer({ ok: true });
+  await settle();
+  const retry = nextRequest(ui.requests, "ack_agy_sync");
+  assert.deepEqual(retry.message, first.message);
+  assert.equal(attachments, 1);
+  retry.answer({ ok: true, status: "acked" });
+  await settle();
+  assert.equal(ui.dot.dataset.state, "synced");
+});
+
+test("failed file attachment copies the update without acknowledging or clearing the badge", async () => {
+  const ui = mountOverlay(uploadDocument(el("user-query", {}, "Hello"), el("textarea", {})));
+  nextRequest(ui.requests, "get_sync_status").answer(statusReply());
+  await settle();
+  (await startPull(ui)).answer(delta);
+  await settle();
+  assert.deepEqual(ui.copied, [delta.markdown]);
+  assert.equal(ui.badge.hidden, false);
+  assert.equal(ui.badge.textContent, "3");
+  assert.equal(ui.requests.length, 0);
+  assert.match(ui.toast.textContent, /Copied update to clipboard/);
+});
+
+test("unbound chats offer manual outbox injection and never auto-watch, even on mutations and polls", async () => {
+  const doc = new MockDocument(el("user-query", {}, "Hi"));
+  const ui = mountOverlay(doc);
+  nextRequest(ui.requests, "get_sync_status").answer(statusReply({
+    bound: false, auto_watch: true, has_outbox: true, outbox_brief_id: "brief-1",
+  }));
+  await settle();
+  nextRequest(ui.requests, "get_outbox").answer(pending("abc"));
+  await settle();
+  assert.equal(ui.update.hidden, false);
+  assert.equal(ui.status.hidden, true);
+  assert.equal(ui.badge.hidden, true);
+  doc.documentElement.append(el("model-response", {}, "New"));
+  ui.flushMutations();
+  ui.poll();
+  nextRequest(ui.requests, "get_sync_status").answer(statusReply({ bound: false, auto_watch: true }));
+  await settle();
+  assert.equal(ui.update.hidden, true);
+  doc.visibilityState = "hidden";
+  ui.poll();
+  assert.equal(ui.requests.length, 0);
+});
+
+test("auto-watch sends only changed, non-shrinking completed turns and stops when unbound", async () => {
+  const first = el("user-query", {}, "Hi");
+  const stop = el("button", { "aria-label": "Stop generating" });
+  const doc = new MockDocument(first, stop);
+  const ui = mountOverlay(doc);
+  const watching = statusReply({ auto_watch: true });
+  nextRequest(ui.requests, "get_sync_status").answer(watching);
+  await settle();
+  const reply = el("model-response", {}, "Yes");
+  doc.documentElement.append(reply);
+  ui.flushMutations();
+  assert.equal(ui.requests.length, 0);
+  stop.hidden = true;
+  ui.flushMutations();
+  const capture = nextRequest(ui.requests, "upsert_chat");
+  assert.equal(capture.message.auto_watch, true);
+  assert.equal(capture.message.chat.turns.length, 2);
+  capture.answer({ ok: true, status: "updated" });
+  await settle();
+  ui.flushMutations();
+  assert.equal(ui.requests.length, 0);
+  reply.textContent = "New";
+  ui.poll();
+  nextRequest(ui.requests, "get_sync_status").answer(watching);
+  await settle();
+  const edited = nextRequest(ui.requests, "upsert_chat");
+  assert.equal(edited.message.chat.turns[1].content, "New");
+  edited.answer({ ok: true });
+  await settle();
+  reply.hidden = true;
+  ui.flushMutations();
+  assert.equal(ui.requests.length, 0);
+  ui.window.dispatchEvent(new MockEvent("focus"));
+  nextRequest(ui.requests, "get_sync_status").answer(statusReply({ bound: false }));
+  await settle();
+  reply.hidden = false;
+  first.textContent = "Changed";
+  ui.flushMutations();
+  assert.equal(ui.requests.length, 0);
+  assert.equal(ui.toast.hidden, true);
+});
+
+test("navigation clears bound UI immediately and discards late status and delta replies", async () => {
+  const input = el("input", { type: "file" });
+  const ui = mountOverlay(uploadDocument(el("user-query", {}, "Hello"), input));
+  nextRequest(ui.requests, "get_sync_status").answer(statusReply());
+  await settle();
+  const pull = await startPull(ui);
+  ui.poll();
+  const status = nextRequest(ui.requests, "get_sync_status");
+  ui.window.navigation.dispatchEvent(new MockEvent("navigate", { destination: { url: chatUrl("beta") } }));
+  assert.equal(ui.status.hidden, true);
+  assert.equal(ui.badge.hidden, true);
+  assert.equal(ui.label.textContent, "");
+  pull.answer(delta);
+  status.answer(statusReply());
+  await settle();
+  assert.equal(ui.status.hidden, true);
+  assert.equal(ui.badge.hidden, true);
+  assert.equal(input.files, undefined);
+  assert.deepEqual(ui.copied, []);
+  assert.equal(ui.requests.length, 0);
+});
+
+test("an image-only picker and a stale named preview cannot verify an ignored upload", async () => {
+  for (const decoy of [
+    el("input", { type: "file", accept: "image/*" }),
+    el("span", { class: "file-preview" }, "sync.txt"),
+  ]) {
+    const doc = uploadDocument(el("textarea", {}), decoy);
+    const result = await extractor.attachTextAsFile(doc, "new", "sync.txt");
+    assert.equal(result.reason, "file_attach_not_verified", decoy.localName);
+  }
+});
+
+test("changing the Antigravity binding invalidates both late pulls and pending acknowledgments", async () => {
+  for (const stage of ["pull", "retry"]) {
+    const input = el("input", { type: "file" });
+    const ui = mountOverlay(uploadDocument(el("user-query", {}, "Hello"), input));
+    nextRequest(ui.requests, "get_sync_status").answer(statusReply());
+    await settle();
+    const pull = await startPull(ui);
+    if (stage === "retry") {
+      pull.answer(delta);
+      await settle();
+      nextRequest(ui.requests, "ack_agy_sync").answer({ ok: false, error: { message: "Transient" } });
+      await settle();
+    }
+    ui.poll();
+    nextRequest(ui.requests, "get_sync_status").answer(statusReply({ agy_conv_id: "different" }));
+    await settle();
+    if (stage === "pull") {
+      pull.answer(delta);
+      await settle();
+      assert.equal(input.files, undefined);
+      assert.equal(ui.requests.length, 0);
+    } else {
+      await startPull(ui);
+    }
+  }
+});
+
+test("SPA auto-watch waits for Gemini to replace the previous chat's turns", async () => {
+  const doc = new MockDocument(el("user-query", {}, "Private to abc"));
+  const ui = mountOverlay(doc);
+  nextRequest(ui.requests, "get_sync_status").answer(statusReply({ bound: false }));
+  await settle();
+  ui.window.location.href = chatUrl("beta");
+  ui.window.navigation.dispatchEvent(new MockEvent("currententrychange"));
+  const status = ui.requests.shift();
+  assert.equal(status.message.chat_id, "beta");
+  status.answer(statusReply({ chat_id: "beta", auto_watch: true, gemini_stored_turns: 0 }));
+  await settle();
+  ui.flushMutations();
+  assert.equal(ui.requests.length, 0);
+  doc.documentElement.childNodes.shift();
+  doc.documentElement.append(el("user-query", {}, "Beta turns"));
+  ui.flushMutations();
+  const capture = ui.requests.shift().message;
+  assert.equal(capture.chat.chat_id, "beta");
+  assert.deepEqual(capture.chat.turns, [{ role: "user", content: "Beta turns" }]);
 });

@@ -2,7 +2,9 @@
 
 const NATIVE_HOST_NAME = "com.local.antigravity_gemini_bridge";
 const PROTOCOL_VERSION = 1;
-const BRIDGE_ACTIONS = Object.freeze(["ping", "upsert_chat", "get_outbox", "ack_outbox"]);
+const BRIDGE_ACTIONS = Object.freeze([
+  "ping", "upsert_chat", "get_outbox", "ack_outbox", "get_sync_status", "pull_agy_delta", "ack_agy_sync",
+]);
 
 if (typeof importScripts === "function") importScripts("../content/selectors.js");
 const bridgeSelectors = typeof module !== "undefined" && module.exports
@@ -37,24 +39,34 @@ function validateBridgeRequest(message, senderUrl) {
     return bridgeError("invalid_chat_id", "Invalid Gemini chat ID.");
   }
 
-  if (action === "upsert_chat") {
+  if (action !== "get_outbox" && action !== "ack_outbox") {
     const senderChatId = parseChatIdFromUrl(senderUrl);
     if (senderChatId && senderChatId !== chatId) {
-      return bridgeError("chat_id_mismatch", "The captured chat does not match the current Gemini route.");
+      return bridgeError("chat_id_mismatch", "The chat does not match the current Gemini route.");
     }
+  }
+
+  if (action === "upsert_chat") {
     const { url, title, project_tag, captured_at, turns } = message.chat;
     payload.chat = { chat_id: chatId, url, title, project_tag, captured_at, turns };
     if (message.force_replace === true) payload.force_replace = true;
+    if (message.auto_watch === true) payload.auto_watch = true;
   } else {
     payload.chat_id = chatId;
-    if (action === "ack_outbox") {
-      if (!bridgeSelectors.isValidId(message.brief_id)) {
+    if (action === "ack_agy_sync") {
+      if (!Number.isInteger(message.to_step) || message.to_step < -1) {
+        return bridgeError("invalid_to_step", "Invalid Antigravity step.");
+      }
+      payload.to_step = message.to_step;
+    }
+    if (action === "ack_outbox" || action === "ack_agy_sync") {
+      if ((action === "ack_outbox" || message.brief_id != null) && !bridgeSelectors.isValidId(message.brief_id)) {
         return bridgeError("invalid_brief_id", "Invalid Gemini brief ID.");
       }
       if (message.userConfirmed !== true) {
         return bridgeError("confirmation_required", "A user-confirmed composer injection is required.");
       }
-      payload.brief_id = message.brief_id;
+      if (message.brief_id != null) payload.brief_id = message.brief_id;
     }
   }
   return { ok: true, payload };
